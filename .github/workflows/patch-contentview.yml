@@ -1,0 +1,39 @@
+name: Patch ContentView
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Patch ContentView
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          p = 'TriBuiCuktech/ContentView.swift'
+          s = open(p).read()
+          old = 'Int(ble.props[Piid.screenSaveTime] ?? -1) == option.0'
+          new = '(ble.props[Piid.screenSaveTime].map(Int.init) ?? -1) == option.0'
+          n = s.count(old)
+          print('matches', n)
+          assert n == 1, n
+          open(p, 'w').write(s.replace(old, new))
+          PY
+          git rm -q .github/workflows/patch-contentview.yml
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix ContentView screen timeout comparison type"
+          git push origin HEAD:main
