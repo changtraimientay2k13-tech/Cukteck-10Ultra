@@ -210,7 +210,7 @@ struct ContentView: View {
                                     piid: Piid.screenSaveTime, optimistic: UInt32(option.0))
                     }
                     .font(.caption2).padding(.horizontal, 7).padding(.vertical, 5)
-                    .background(Int(ble.props[Piid.screenSaveTime] ?? -1) == option.0
+                    .background((ble.props[Piid.screenSaveTime].map(Int.init) ?? -1) == option.0
                                 ? Color.cyan.opacity(0.5) : Color.white.opacity(0.12))
                     .foregroundColor(.white).cornerRadius(20).disabled(!ble.ready)
                 }
