@@ -13,6 +13,7 @@ struct NearbyDevice: Identifiable {
     let name: String
     let rssi: Int
     let peripheral: CBPeripheral?
+    let isCharger: Bool
 }
 
 @MainActor
@@ -61,6 +62,7 @@ final class BLEManager: NSObject, ObservableObject {
     private var miotSequence: UInt8 = 1
     private var commandInFlight = false
     private var characteristicRetryTask: Task<Void, Never>?
+    private var pendingStatusAfterDisconnect: String?
     private var isReceivingCommandFragments = false
     private var propertyWaiters: [UInt16: CheckedContinuation<UInt32?, Never>] = [:]
     private var pendingPropertyValues: [UInt16: UInt32] = [:]
@@ -641,8 +643,20 @@ extension BLEManager: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? "Thiết bị BLE"
-        let item = NearbyDevice(id: peripheral.identifier, name: name, rssi: RSSI.intValue, peripheral: peripheral)
+        let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data]
+        let beacon = serviceData?[CuktechMiot.serviceUUID]
+        let isCharger = beacon.flatMap { Self.productId(fromBeacon: $0) } == 0x660E
+        let advertisedName = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+        let name: String
+        if let advertisedName, !advertisedName.isEmpty {
+            name = advertisedName
+        } else if isCharger {
+            name = "CUKTECH 10 Ultra"
+        } else {
+            name = "Thiết bị BLE"
+        }
+        let item = NearbyDevice(id: peripheral.identifier, name: name, rssi: RSSI.intValue,
+                                peripheral: peripheral, isCharger: isCharger)
         Task { @MainActor in
             if let saved = UserDefaults.standard.string(forKey: Self.savedPeripheralKey),
                peripheral.identifier.uuidString == saved,
@@ -654,18 +668,30 @@ extension BLEManager: CBCentralManagerDelegate {
             if let index = devices.firstIndex(where: { $0.id == item.id }) { devices[index] = item }
             else { devices.append(item) }
             devices.sort { first, second in
-                let firstRank = discoveryRank(first.name)
-                let secondRank = discoveryRank(second.name)
+                let firstRank = discoveryRank(first)
+                let secondRank = discoveryRank(second)
                 if firstRank != secondRank { return firstRank > secondRank }
                 return first.rssi > second.rssi
             }
         }
     }
 
-    private func discoveryRank(_ name: String) -> Int {
-        let lower = name.lowercased()
+    private func discoveryRank(_ device: NearbyDevice) -> Int {
+        if device.isCharger { return 3 }
+        let lower = device.name.lowercased()
         if lower.contains("cuktech") || lower.contains("ad1204") || lower.contains("njcuk") { return 2 }
-        return name == "Thiết bị BLE" ? 0 : 1
+        return device.name == "Thiết bị BLE" ? 0 : 1
+    }
+
+    private nonisolated static func productId(fromBeacon payload: Data) -> Int? {
+        let bytes = [UInt8](payload.prefix(4))
+        guard bytes.count >= 4 else { return nil }
+        return Int(bytes[2]) | (Int(bytes[3]) << 8)
+    }
+
+    private func forgetSavedDevice() {
+        UserDefaults.standard.removeObject(forKey: Self.savedPeripheralKey)
+        hasSavedDevice = false
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -695,8 +721,15 @@ extension BLEManager: CBCentralManagerDelegate {
             connectedPeripheral = nil
             connectedName = nil
             resetSession()
-            if userRequestedDisconnect { status = "Đã ngắt kết nối" }
-            else { status = "Mất kết nối · Đang tự kết nối lại…"; scheduleReconnect() }
+            if let message = pendingStatusAfterDisconnect {
+                pendingStatusAfterDisconnect = nil
+                status = message
+            } else if userRequestedDisconnect {
+                status = "Đã ngắt kết nối"
+            } else {
+                status = "Mất kết nối · Đang tự kết nối lại…"
+                scheduleReconnect()
+            }
         }
     }
 }
@@ -729,9 +762,20 @@ extension BLEManager: CBPeripheralDelegate {
                 guard let self, !Task.isCancelled else { return }
                 if self.characteristic("001B") != nil && self.characteristic("0019") != nil { return }
                 guard self.connectedPeripheral === peripheral else { return }
-                self.status = "Đang đọc lại đặc trưng MiOT…"
+                if self.status == "Đã nhận diện dịch vụ Xiaomi MiOT FE95"
+                    || self.status == "Đang đọc lại đặc trưng MiOT…" {
+                    self.status = "Đang đọc lại đặc trưng MiOT…"
+                }
                 peripheral.discoverCharacteristics(nil, for: service)
             }
+            guard let self, !Task.isCancelled else { return }
+            guard self.characteristic("001B") == nil || self.characteristic("0019") == nil else { return }
+            guard self.connectedPeripheral === peripheral else { return }
+            // Thiết bị có dịch vụ FE95 nhưng không có kênh MiOT của củ sạc: có thể đã chọn nhầm thiết bị.
+            self.pendingStatusAfterDisconnect = "Thiết bị này không có kênh MiOT của củ sạc · Có thể đã chọn nhầm. Hãy bấm QUÉT THIẾT BỊ rồi chọn CUKTECH 10 Ultra."
+            self.forgetSavedDevice()
+            self.userRequestedDisconnect = true
+            if let connected = self.connectedPeripheral { self.central.cancelPeripheralConnection(connected) }
         }
     }
 

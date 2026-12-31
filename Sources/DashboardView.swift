@@ -373,70 +373,66 @@ struct DashboardView: View {
             guard charging, let protocolInfo, let name = protocolInfo.label else { return nil }
             return protocolInfo.watts > 0 ? "\(name) \(protocolInfo.watts)W" : name
         }()
-        return ZStack(alignment: .topTrailing) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 4) {
-                    if isLeftColumn {
-                        portTitle(port, tint: tint)
-                        if let protocolText { protocolBadge(protocolText, tint: tint) }
-                        Spacer(minLength: 0)
-                    } else {
-                        Spacer(minLength: 0)
-                        if let protocolText { protocolBadge(protocolText, tint: tint) }
-                        portTitle(port, tint: tint)
-                    }
-                }
-                .frame(height: 18)
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(String(format: "%.1f", watts))
-                        .font(.system(size: 22, weight: .black, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(tint)
-                        .shadow(color: tint.opacity(0.65), radius: 6)
-                        .lineLimit(1)
-                    Text("W")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(tint.opacity(0.9))
-                }
-                .padding(.top, 1)
-                HStack(spacing: 4) {
-                    Text(charging
-                         ? String(format: "%.1f V • %.2f A", reading?.voltageVolts ?? 0, reading?.currentAmps ?? 0)
-                         : "- V • - A")
-                        .font(.system(size: 9, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(charging ? Color.white.opacity(0.88) : Color.white.opacity(0.42))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Spacer(minLength: 2)
-                    NeonSwitch(isOn: enabled, tint: tint, disabled: !live || ble.portMask == nil) {
-                        togglePort(port)
-                    }
-                }
-                .padding(.top, 2)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                portTitle(port, tint: tint)
+                if let protocolText { protocolBadge(protocolText, tint: tint) }
                 Spacer(minLength: 0)
-                HStack(alignment: .bottom, spacing: 4) {
-                    portStatus(tint: tint, charging: charging, enabled: enabled, live: live)
-                    Spacer(minLength: 1)
-                    timerButton(port, tint: tint)
-                    if charging {
-                        Sparkline(values: wattHistory[port] ?? [], tint: tint)
-                            .frame(width: 32, height: 14)
-                    }
-                }
-                .padding(.top, 2)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            PortSocketGlyph(usbA: port == 4, tint: tint.opacity(0.85))
-                .padding(.trailing, 9)
-                .padding(.top, isLeftColumn ? 11 : 32)
+            .frame(height: 18)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(String(format: "%.1f", watts))
+                    .font(.system(size: 24, weight: .black, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .shadow(color: tint.opacity(0.65), radius: 6)
+                    .lineLimit(1)
+                Text("W")
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .foregroundStyle(tint.opacity(0.9))
+            }
+            .padding(.top, 1)
+            Text(charging
+                 ? String(format: "%.1f V • %.2f A", reading?.voltageVolts ?? 0, reading?.currentAmps ?? 0)
+                 : "- V • - A")
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(charging ? Color.white.opacity(0.88) : Color.white.opacity(0.42))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.top, 2)
+            Spacer(minLength: 0)
+            HStack(alignment: .bottom, spacing: 5) {
+                portStatus(tint: tint, charging: charging, enabled: enabled, live: live)
+                Spacer(minLength: 1)
+                timerButton(port, tint: tint)
+            }
+            .padding(.top, 2)
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 11)
+        .padding(.leading, 10)
+        .padding(.trailing, 46)
         .padding(.top, 7)
         .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight)
+        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight, alignment: .topLeading)
+        .overlay(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 7) {
+                ChargingBars(active: charging, tint: tint)
+                PortSocketGlyph(usbA: port == 4, tint: tint.opacity(charging ? 0.95 : 0.7))
+                NeonSwitch(isOn: enabled, tint: tint, disabled: !live || ble.portMask == nil) {
+                    togglePort(port)
+                }
+            }
+            .padding(.trailing, 11)
+            .padding(.top, 3)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if charging {
+                Sparkline(values: wattHistory[port] ?? [], tint: tint)
+                    .frame(width: 34, height: 15)
+                    .padding(.trailing, 11)
+                    .padding(.bottom, 6)
+            }
+        }
         .background(
             TechCardShape()
                 .fill(LinearGradient(colors: [tint.opacity(charging ? 0.26 : 0.10), Neon.panelBottom.opacity(0.96)],
@@ -1197,23 +1193,58 @@ private struct Parallelogram: Shape {
 }
 
 private struct TechCardShape: Shape {
-    var cut: CGFloat = 12
-    var step: CGFloat = 10
+    /// Thẻ bo góc, cạnh trên hạ bậc về phía phải để chừa khay cho 3 gạch sạc.
+    var corner: CGFloat = 12
+    var shelf: CGFloat = 12
+    var shelfStart: CGFloat = 0.58
 
     func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX + cut, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - step, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - step, y: rect.minY + step))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + step))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cut))
-        path.addLine(to: CGPoint(x: rect.maxX - cut, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + step, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + step, y: rect.maxY - step))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - step))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + cut))
-        path.closeSubpath()
-        return path
+        let notchX = rect.minX + rect.width * shelfStart
+        let shelfY = rect.minY + shelf
+
+        func roundedRectPath() -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: notchX, y: rect.minY))
+            path.addLine(to: CGPoint(x: notchX + 10, y: shelfY))
+            path.addLine(to: CGPoint(x: rect.maxX - shelf, y: shelfY))
+            path.addQuadCurve(to: CGPoint(x: rect.maxX, y: shelfY + shelf),
+                              control: CGPoint(x: rect.maxX, y: shelfY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - corner))
+            path.addQuadCurve(to: CGPoint(x: rect.maxX - corner, y: rect.maxY),
+                              control: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX + corner, y: rect.maxY))
+            path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - corner),
+                              control: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + corner))
+            path.addQuadCurve(to: CGPoint(x: rect.minX + corner, y: rect.minY),
+                              control: CGPoint(x: rect.minX, y: rect.minY))
+            path.addLine(to: CGPoint(x: notchX, y: rect.minY))
+            path.closeSubpath()
+            return path
+        }
+        return roundedRectPath()
+    }
+}
+
+/// Ba gạch chéo ở góc trên phải thẻ cổng; khi đang sạc thì sáng chạy lần lượt từ trái sang phải.
+private struct ChargingBars: View {
+    let active: Bool
+    let tint: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 8.0, paused: !active)) { timeline in
+            let lit = active
+                ? Int(timeline.date.timeIntervalSinceReferenceDate * 3.0) % 3
+                : -1
+            HStack(spacing: 2.5) {
+                ForEach(0..<3, id: \.self) { index in
+                    Parallelogram()
+                        .fill(tint.opacity(index == lit ? 1.0 : (active ? 0.28 : 0.34)))
+                        .frame(width: 8, height: 6)
+                        .shadow(color: tint.opacity(index == lit ? 0.9 : 0), radius: 4)
+                }
+            }
+        }
     }
 }
 
