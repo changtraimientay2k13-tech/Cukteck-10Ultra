@@ -650,8 +650,19 @@ extension BLEManager: CBCentralManagerDelegate {
             }
             if let index = devices.firstIndex(where: { $0.id == item.id }) { devices[index] = item }
             else { devices.append(item) }
-            devices.sort { $0.rssi > $1.rssi }
+            devices.sort { first, second in
+                let firstRank = discoveryRank(first.name)
+                let secondRank = discoveryRank(second.name)
+                if firstRank != secondRank { return firstRank > secondRank }
+                return first.rssi > second.rssi
+            }
         }
+    }
+
+    private func discoveryRank(_ name: String) -> Int {
+        let lower = name.lowercased()
+        if lower.contains("cuktech") || lower.contains("ad1204") || lower.contains("njcuk") { return 2 }
+        return name == "Thiết bị BLE" ? 0 : 1
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {

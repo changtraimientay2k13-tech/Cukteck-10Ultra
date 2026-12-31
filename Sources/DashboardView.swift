@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Bảng màu neon
 
@@ -835,6 +836,15 @@ struct DashboardView: View {
                     Text(ble.protocolStatus)
                         .font(.caption)
                         .foregroundStyle(ble.isAuthenticated ? Neon.green : Neon.amber)
+                    if ble.status.contains("quyền") || ble.status.contains("tắt") {
+                        Button("Mở Cài đặt để bật Bluetooth / cấp quyền") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Neon.cyan)
+                    }
                     if !ble.hasToken {
                         tokenPanel
                     }
@@ -843,26 +853,57 @@ struct DashboardView: View {
                             .foregroundStyle(Neon.green)
                         Button("NGẮT KẾT NỐI", role: .destructive) { ble.disconnect() }
                     }
+                    HStack(spacing: 10) {
+                        Button(ble.isScanning ? "ĐANG QUÉT…" : "QUÉT THIẾT BỊ CUKTECH") { ble.scan() }
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(Neon.cyan)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(RoundedRectangle(cornerRadius: 9).fill(Neon.cyan.opacity(0.14)))
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.6), lineWidth: 1))
+                            .disabled(ble.isScanning)
+                        if ble.hasSavedDevice {
+                            Button("KẾT NỐI LẠI") { ble.reconnectSaved() }
+                                .font(.footnote.weight(.bold))
+                                .foregroundStyle(Neon.green)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 9).fill(Neon.green.opacity(0.14)))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.green.opacity(0.6), lineWidth: 1))
+                        }
+                    }
                     if ble.hasSavedDevice {
                         Text("Thiết bị đã lưu · App tự kết nối lại khi mở")
                             .font(.caption)
                             .foregroundStyle(Neon.green)
-                        Button("KẾT NỐI LẠI") { ble.reconnectSaved() }
-                    } else {
-                        Button(ble.isScanning ? "ĐANG QUÉT…" : "QUÉT THIẾT BỊ CUKTECH") { ble.scan() }
-                            .disabled(ble.isScanning)
+                    }
+                    if ble.devices.isEmpty && !ble.isScanning {
+                        Text("Chưa thấy thiết bị nào. Bật Bluetooth, đóng hẳn ứng dụng Mi Home trên máy này và máy khác (củ sạc chỉ nhận một kết nối Bluetooth), rồi bấm QUÉT THIẾT BỊ.")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.6))
                     }
                     ForEach(ble.devices) { device in
                         Button {
                             ble.connect(device.id)
                             showBluetooth = false
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .foregroundStyle(Neon.cyan)
                                 Text(device.name)
-                                Spacer()
-                                Text("\(device.rssi) dBm").foregroundStyle(.secondary)
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text("\(device.rssi) dBm")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.08)))
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.3), lineWidth: 1))
                         }
+                        .buttonStyle(.plain)
                     }
                     if !ble.isAuthenticated {
                         Text("Dữ liệu công suất và điều khiển nâng cao cần xác thực MiOT bằng token thiết bị hợp lệ.")
@@ -872,6 +913,11 @@ struct DashboardView: View {
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onAppear {
+                    if ble.connectedName == nil && !ble.isScanning && ble.devices.isEmpty {
+                        ble.scan()
+                    }
+                }
             }
             .background(background.ignoresSafeArea())
             .sheet(isPresented: $showXiaomiLogin) {
