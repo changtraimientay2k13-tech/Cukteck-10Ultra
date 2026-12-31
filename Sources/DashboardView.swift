@@ -13,30 +13,39 @@ struct DashboardView: View {
     private let modes: [(String, UInt8)] = [("AI AUTO",1),("APPLE FOCUS",2),("MAX PORT (ĐƠN)",3),("BALANCED (ĐÔI)",4)]
 
     var body: some View {
-        GeometryReader { geo in
-            let compact = geo.size.height < 760
-            ScrollView(.vertical) {
-                VStack(spacing: compact ? 9 : 12) {
-                    header.frame(minHeight: 46)
-                    gauge.frame(height: compact ? 176 : 194)
-                    ports.frame(height: compact ? 190 : 206)
-                    modePanel
-                    chargerPanel
-                }
+        ScrollView(.vertical) {
+            dashboardContent
                 .padding(.horizontal, 13)
                 .padding(.top, 7)
                 .padding(.bottom, 22)
-                .frame(maxWidth: .infinity, alignment: .top)
-            }
-            .scrollIndicators(.visible)
-            .background(bg)
         }
+        .scrollIndicators(.visible)
         .background(bg.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $showBluetooth) { bluetoothSheet.presentationDetents([.medium,.large]).presentationDragIndicator(.visible) }
+        .sheet(isPresented: $showBluetooth) {
+            bluetoothSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .alert("CUKTECH 10 ULTRA", isPresented: $showAlert) {
             Button("Đóng", role: .cancel) {}
-        } message: { Text(alertText) }
+        } message: {
+            Text(alertText)
+        }
+    }
+
+    private var dashboardContent: some View {
+        VStack(spacing: 11) {
+            header
+                .frame(minHeight: 46)
+            gauge
+                .frame(height: 190)
+            ports
+                .frame(height: 206)
+            modePanel
+            chargerPanel
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var header: some View {
