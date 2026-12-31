@@ -871,8 +871,12 @@ struct DashboardView: View {
                         .font(.footnote.weight(.bold))
                         .foregroundStyle(Neon.cyan)
                     }
-                    if !ble.hasToken {
+                    if !ble.hasToken || ble.needsToken {
                         tokenPanel
+                    } else {
+                        Button("Nhập lại mã token") { ble.requestTokenUpdate() }
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(Neon.cyan)
                     }
                     if let name = ble.connectedName {
                         Label(name, systemImage: "checkmark.circle.fill")

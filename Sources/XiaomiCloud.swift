@@ -9,8 +9,10 @@ struct XiaomiCloudDevice: Equatable {
     let mac: String
     let token: String
 
-    var hasCuktechToken: Bool {
-        token.count == 24 && token.allSatisfy { $0.isHexDigit }
+    var hasCuktechToken: Bool { Self.isToken(token) }
+
+    static func isToken(_ value: String) -> Bool {
+        value.count == 24 && value.allSatisfy { $0.isHexDigit }
     }
 
     var isCuktech: Bool {
@@ -264,13 +266,16 @@ final class XiaomiCloudClient: ObservableObject {
                 let result = list["result"] as? [String: Any]
                 let devices = (result?["device_info"] as? [[String: Any]]) ?? []
                 for raw in devices {
-                    let device = XiaomiCloudDevice(
-                        did: Self.stringValue(raw["did"]),
-                        name: Self.stringValue(raw["name"]),
-                        model: Self.stringValue(raw["model"]),
-                        mac: Self.stringValue(raw["mac"]),
-                        token: Self.stringValue(raw["token"])
-                    )
+                    let did = Self.stringValue(raw["did"])
+                    let name = Self.stringValue(raw["name"])
+                    let model = Self.stringValue(raw["model"])
+                    let mac = Self.stringValue(raw["mac"])
+                    var device = XiaomiCloudDevice(did: did, name: name, model: model, mac: mac,
+                                                   token: Self.stringValue(raw["token"]))
+                    if device.isCuktech, !device.hasCuktechToken, !did.isEmpty,
+                       let beaconKey = await fetchBeaconKey(base: base, did: did) {
+                        device = XiaomiCloudDevice(did: did, name: name, model: model, mac: mac, token: beaconKey)
+                    }
                     if device.hasCuktechToken { foundOnServer.append(device) }
                 }
             }
@@ -280,6 +285,17 @@ final class XiaomiCloudClient: ObservableObject {
         if let match = candidates.first(where: { $0.isCuktech }) { return match }
         if let first = candidates.first { return first }
         throw XiaomiCloudError.noToken
+    }
+
+    /// Một số thiết bị BLE không có "token" trong danh sách mà để khoá ở blt_get_beaconkey.
+    private func fetchBeaconKey(base: String, did: String) async -> String? {
+        let data = "{\"did\":\"\(did)\",\"pdid\":1}"
+        guard let response = try? await apiCall(base: base, path: "/v2/device/blt_get_beaconkey", data: data),
+              let result = response["result"] as? [String: Any] else { return nil }
+        let key = Self.stringValue(result["beaconkey"]).isEmpty
+            ? Self.stringValue(result["key"])
+            : Self.stringValue(result["beaconkey"])
+        return XiaomiCloudDevice.isToken(key) ? key : nil
     }
 
     private func apiCall(base: String, path: String, data: String) async throws -> [String: Any] {

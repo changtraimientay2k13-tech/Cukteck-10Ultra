@@ -272,6 +272,7 @@ final class BLEManager: NSObject, ObservableObject {
             status = "Thiếu kênh xác thực MiOT · Không thể đăng nhập"
             return
         }
+        var failureReason = "Xác thực thất bại"
         do {
             status = "Đang xác thực MiOT với CUKTECH…"
             notificationBuffers.removeAll()
@@ -317,6 +318,8 @@ final class BLEManager: NSObject, ObservableObject {
             let suppliedHMAC = Data(deviceHMACRaw.prefix(32))
             let keys = try CuktechSessionKeys(token: token, appRandom: appRandom, deviceRandom: deviceRandom)
             guard keys.verifyDevice(random: deviceRandom, appRandom: appRandom, supplied: suppliedHMAC) else {
+                failureReason = "Sai mã token · HMAC của củ sạc không khớp"
+                needsToken = true
                 throw CuktechCryptoError.authenticationFailed
             }
             sessionKeys = keys
@@ -348,8 +351,13 @@ final class BLEManager: NSObject, ObservableObject {
                 _ = await waitNotification("auth_data", timeout: 3)
             }
 
-            guard let result = await waitNotification("auth_ctrl", timeout: 6), let code = result.first,
-                  code == 0x21 || code == 0x11 else {
+            guard let result = await waitNotification("auth_ctrl", timeout: 6), let code = result.first else {
+                failureReason = "Củ sạc không trả kết quả xác thực"
+                throw CuktechCryptoError.authenticationFailed
+            }
+            if code != 0x21 && code != 0x11 {
+                failureReason = String(format: "Củ sạc từ chối xác thực · mã 0x%02X", code)
+                if code == 0x23 || code == 0x12 { needsToken = true }
                 throw CuktechCryptoError.authenticationFailed
             }
             isAuthenticated = true
@@ -364,7 +372,7 @@ final class BLEManager: NSObject, ObservableObject {
         } catch {
             sessionKeys = nil
             isAuthenticated = false
-            protocolStatus = "Xác thực thất bại"
+            protocolStatus = failureReason
             status = "Không xác thực được MiOT: \(error.localizedDescription)"
         }
     }
