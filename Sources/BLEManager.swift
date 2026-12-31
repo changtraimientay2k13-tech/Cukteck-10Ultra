@@ -192,8 +192,8 @@ final class BLEManager: NSObject, ObservableObject {
               let characteristic = characteristic(shortUUID) else {
             throw CuktechCryptoError.invalidFrame
         }
-        let type: CBCharacteristicWriteType = characteristic.properties.contains(.write)
-            ? .withResponse : .withoutResponse
+        let type: CBCharacteristicWriteType = characteristic.properties.contains(.writeWithoutResponse)
+            ? .withoutResponse : .withResponse
         peripheral.writeValue(data, for: characteristic, type: type)
     }
 
@@ -313,7 +313,7 @@ final class BLEManager: NSObject, ObservableObject {
                 }
             }
             if let responseData, responseData.count > 3 {
-                try write("0019", Data([0x01, 0x00, 0x0C]) + responseData.dropFirst(3))
+                try write("0019", Data([0x01, 0x00, 0x0C]) + Data(responseData.dropFirst(3)))
                 _ = await waitNotification("auth_data", timeout: 3)
             }
 
@@ -449,7 +449,7 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     private func processCommandNotification(_ packet: Data) async {
-        guard packet.count >= 5, packet[2] == 0x02, let keys = sessionKeys else { return }
+        guard packet.count >= 6, packet[2] == 0x02, let keys = sessionKeys else { return }
         try? write("001B", Data([0x00, 0x00, 0x03, 0x00]))
         let low = UInt16(packet[4]) | (UInt16(packet[5]) << 8)
         if low < lastDeviceCounterLow && (lastDeviceCounterLow - low) > 32768 { deviceCounterHigh &+= 1 }
@@ -466,7 +466,7 @@ final class BLEManager: NSObject, ObservableObject {
             let valueLength = Int(plain[11])
             guard siid == 2, plain.count >= 13 + valueLength else { return }
             let valueBytes = Data(plain[13..<(13 + valueLength)])
-            let value = valueBytes.reduce(UInt32(0)) { $0 | (UInt32($1) << (8 * UInt32(valueBytes.firstIndex(of: $1) ?? 0))) }
+            let value = valueBytes.enumerated().reduce(UInt32(0)) { $0 | (UInt32($1.element) << ($1.offset * 8)) }
             if opcode == 0x03, let waiter = propertyWaiters.removeValue(forKey: piid) {
                 waiter.resume(returning: value)
             } else if opcode == 0x03 {
