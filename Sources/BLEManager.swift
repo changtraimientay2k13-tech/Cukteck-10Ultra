@@ -115,6 +115,7 @@ final class BLEManager: NSObject, ObservableObject {
         central.stopScan()
         isScanning = false
         isConnecting = true
+        discovered.removeAll()
         connectedPeripheral = peripheral
         peripheral.delegate = self
         status = isAutomaticReconnect ? "Đang kết nối lại…" : "Đang kết nối BLE…"
@@ -187,7 +188,6 @@ final class BLEManager: NSObject, ObservableObject {
         usbALowCurrent = nil
         portCountdowns.removeAll()
         portProtocols.removeAll()
-        discovered.removeAll()
         characteristics.removeAll()
         notificationBuffers.removeAll()
         pendingPropertyValues.removeAll()
@@ -205,6 +205,14 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     private func key(_ uuid: String) -> String { uuid.lowercased() }
+    /// CoreBluetooth trả UUID 16-bit ở dạng ngắn ("0019"), còn hằng của app ở dạng đầy đủ;
+    /// quy về một dạng chuẩn để tra cứu không trượt.
+    private nonisolated func canonical(_ uuid: CBUUID) -> String {
+        let text = uuid.uuidString.lowercased()
+        if text.count == 4 { return "0000\(text)-0000-1000-8000-00805f9b34fb" }
+        if text.count == 8 { return "\(text)-0000-1000-8000-00805f9b34fb" }
+        return text
+    }
     private func characteristic(_ shortUUID: String) -> CBCharacteristic? {
         characteristics[key(CuktechMiot.uuid(shortUUID))]
     }
@@ -794,7 +802,7 @@ extension BLEManager: CBPeripheralDelegate {
                 return
             }
             for c in service.characteristics ?? [] {
-                characteristics[c.uuid.uuidString.lowercased()] = c
+                characteristics[canonical(c.uuid)] = c
                 let p = c.properties
                 var flags: [String] = []
                 if p.contains(.read) { flags.append("Read") }
@@ -823,7 +831,7 @@ extension BLEManager: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         let data = characteristic.value ?? Data()
-        let uuid = characteristic.uuid.uuidString.lowercased()
+        let uuid = canonical(characteristic.uuid)
         Task { @MainActor in
             guard error == nil else { return }
             if characteristic.uuid == CuktechMiot.firmwareUUID {
