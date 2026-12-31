@@ -17,6 +17,9 @@ final class BLEManager: NSObject, ObservableObject {
     @Published var discovered: [BLECharacteristicInfo] = []
     @Published var latestPacket = "Chưa nhận dữ liệu"
     @Published var packetCount = 0
+    @Published var isCuktechDevice = false
+    @Published var firmwareVersion = "Chưa đọc"
+    @Published var hasMiotService = false
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
 
@@ -29,14 +32,14 @@ final class BLEManager: NSObject, ObservableObject {
         guard central.state == .poweredOn else { status = "Hãy bật Bluetooth và cấp quyền"; return }
         devices.removeAll()
         isScanning = true
-        status = "Đang quét thiết bị BLE…"
+        status = "Đang tìm CUKTECH 10 Ultra…"
         central.scanForPeripherals(withServices: nil)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
             guard let self, self.isScanning else { return }
             self.central.stopScan()
             self.isScanning = false
-            self.status = self.devices.isEmpty ? "Không tìm thấy thiết bị" : "Chọn thiết bị để kết nối"
+            self.status = self.devices.isEmpty ? "Chưa thấy thiết bị · Đưa củ sạc lại gần iPhone" : "Tìm thấy thiết bị BLE · Chọn để kiểm tra"
         }
     }
 
@@ -45,7 +48,11 @@ final class BLEManager: NSObject, ObservableObject {
         central.stopScan()
         isScanning = false
         discovered.removeAll()
-        latestPacket = "Đang chờ gói dữ liệu BLE…"
+        latestPacket = "Chưa nhận dữ liệu"
+        packetCount = 0
+        hasMiotService = false
+        isCuktechDevice = false
+        firmwareVersion = "Chưa đọc"
         connectedPeripheral = p
         p.delegate = self
         status = "Đang kết nối BLE…"
@@ -93,8 +100,8 @@ extension BLEManager: CBCentralManagerDelegate {
             connectedPeripheral = peripheral
             peripheral.delegate = self
             connectedName = peripheral.name ?? "Thiết bị BLE"
-            status = "Đã kết nối · Đang dò dịch vụ và đặc tính"
-            peripheral.discoverServices(nil)
+            status = "Đã kết nối · Đang xác minh dịch vụ CUKTECH"
+            peripheral.discoverServices([CuktechMiot.serviceUUID])
         }
     }
 
@@ -107,6 +114,8 @@ extension BLEManager: CBCentralManagerDelegate {
             connectedPeripheral = nil
             connectedName = nil
             discovered.removeAll()
+            hasMiotService = false
+            isCuktechDevice = false
             status = "Đã ngắt kết nối · Sẵn sàng quét lại"
         }
     }
@@ -117,7 +126,9 @@ extension BLEManager: CBPeripheralDelegate {
         Task { @MainActor in
             guard error == nil else { status = "Không đọc được dịch vụ BLE"; return }
             let services = peripheral.services ?? []
-            status = services.isEmpty ? "Không tìm thấy dịch vụ BLE" : "Tìm thấy \(services.count) dịch vụ · Đang dò đặc tính"
+            hasMiotService = services.contains { $0.uuid == CuktechMiot.serviceUUID }
+            isCuktechDevice = hasMiotService
+            status = hasMiotService ? "Đã nhận diện dịch vụ Xiaomi MiOT FE95" : "Không thấy dịch vụ FE95 · Có thể không phải CUKTECH 10 Ultra"
             services.forEach { peripheral.discoverCharacteristics(nil, for: $0) }
         }
     }
@@ -133,17 +144,23 @@ extension BLEManager: CBPeripheralDelegate {
                 if p.contains(.notify) || p.contains(.indicate) { flags.append("Notify") }
                 discovered.append(BLECharacteristicInfo(id: c.uuid.uuidString, service: service.uuid.uuidString,
                     properties: flags.isEmpty ? "—" : flags.joined(separator: " · ")))
-                if p.contains(.notify) || p.contains(.indicate) { peripheral.setNotifyValue(true, for: c) }
-                else if p.contains(.read) { peripheral.readValue(for: c) }
+                if c.uuid == CuktechMiot.firmwareUUID && p.contains(.read) { peripheral.readValue(for: c) }
             }
-            status = "Đã dò xong · \(discovered.count) đặc tính · Chưa giải mã giao thức"
+            status = hasMiotService ? "Đã xác minh FE95 · Đang đọc thông tin thiết bị" : "Đã dò xong dịch vụ BLE"
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        let bytes = (characteristic.value ?? Data()).map { String(format: "%02X", $0) }.joined(separator: " ")
+        let data = characteristic.value ?? Data()
+        let bytes = data.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let firmware = characteristic.uuid == CuktechMiot.firmwareUUID
+            ? String(data: data, encoding: .utf8)?.trimmingCharacters(in: .controlCharacters) : nil
         Task { @MainActor in
             guard error == nil else { return }
+            if let firmware, !firmware.isEmpty {
+                firmwareVersion = firmware
+                status = "Đã nhận diện CUKTECH MiOT · Firmware \(firmware)"
+            }
             packetCount += 1
             latestPacket = bytes.isEmpty ? "Gói rỗng" : bytes
         }
