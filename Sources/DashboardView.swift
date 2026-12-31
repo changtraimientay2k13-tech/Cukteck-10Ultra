@@ -147,7 +147,7 @@ struct DashboardView: View {
                     .font(.system(size: 7, weight: .bold)).foregroundStyle(ble.isAuthenticated ? .green : .orange)
             }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)], spacing: 6) {
-                ForEach(modes, id: \.0) { mode in
+                ForEach(Array(modes.enumerated()), id: \.offset) { _, mode in
                     Button {
                         Task {
                             if await ble.setScene(mode.1) { selectedMode = mode.0 }
