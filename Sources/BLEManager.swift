@@ -415,10 +415,18 @@ final class BLEManager: NSObject, ObservableObject {
     private func startPolling() {
         pollingTask?.cancel()
         pollingTask = Task { [weak self] in
+            var cycle = 0
             while !Task.isCancelled {
                 guard let self, self.isAuthenticated else { break }
+                // C3/A chỉ cập nhật qua GET; C1/C2 chủ yếu được củ sạc push,
+                // nhưng đọc lại định kỳ để không kẹt số cũ khi mất push.
                 _ = await self.getProperty(3)
                 _ = await self.getProperty(4)
+                if cycle % 2 == 0 {
+                    _ = await self.getProperty(1)
+                    _ = await self.getProperty(2)
+                }
+                cycle += 1
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -563,15 +571,33 @@ final class BLEManager: NSObject, ObservableObject {
             let plain = try keys.decrypt(Data(encryptedPayload.dropFirst(2)), counter: counter)
             packetCount += 1
             latestPacket = plain.map { String(format: "%02X", $0) }.joined(separator: " ")
-            guard plain.count >= 13, plain[1] == 0x20 else { return }
+            guard plain.count >= 11, plain[1] == 0x20 else { return }
             let opcode = plain[4]
             let siid = plain[6]
             let piid = UInt16(plain[7]) | (UInt16(plain[8]) << 8)
-            let valueLength = Int(plain[11])
-            // Kết quả GET có byte type trước giá trị; khung push (opcode 0x04) thì không có.
-            // Giá trị luôn nằm ở cuối khung nên lấy đúng valueLength byte cuối là chắc chắn nhất.
-            guard siid == 2, valueLength > 0, plain.count >= 12 + valueLength else { return }
-            let valueBytes = Data(plain.suffix(valueLength))
+            guard siid == 2 else { return }
+            // Bố cục khác nhau theo opcode:
+            //  - Kết quả GET (0x03): [..][siid][piid 2B][mã lỗi 2B][độ dài][type][giá trị]
+            //  - Push / kết quả SET (0x04): [..][siid][piid 2B][độ dài][type][giá trị]
+            // Giá trị luôn nằm ở cuối khung.
+            let valueBytes: Data
+            if opcode == 0x03 {
+                guard plain.count >= 13 else { return }
+                let length = Int(plain[11])
+                guard length > 0, plain.count >= 13 + length else { return }
+                valueBytes = Data(plain[13..<(13 + length)])
+            } else if opcode == 0x04 {
+                if plain.count >= 11, Int(plain[9]) > 0, plain.count == 11 + Int(plain[9]) {
+                    valueBytes = Data(plain[11..<plain.count])
+                } else if plain.count >= 13, Int(plain[11]) > 0, plain.count >= 13 + Int(plain[11]) {
+                    valueBytes = Data(plain[13..<(13 + Int(plain[11]))])
+                } else {
+                    return
+                }
+            } else {
+                return
+            }
+            guard !valueBytes.isEmpty else { return }
             let value = valueBytes.enumerated().reduce(UInt32(0)) {
                 $0 | (UInt32($1.element) << ($1.offset * 8))
             }
