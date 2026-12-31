@@ -43,6 +43,9 @@ private struct TimeoutOption: Identifiable {
 
 struct DashboardView: View {
     @EnvironmentObject private var ble: BLEManager
+    @Environment(\.openURL) private var openURL
+    @StateObject private var xiaomiLink = XiaomiCloudLink()
+    @State private var xiaomiRegion = "sg"
     @State private var selectedScene: UInt8 = 1
     @State private var screenTimeout: UInt8 = 1
     @State private var showBluetooth = false
@@ -771,32 +774,105 @@ struct DashboardView: View {
     // MARK: Kết nối Bluetooth
 
     private var tokenPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Nhập mã token MiOT")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-            Text("Dán mã token 24 ký tự hex của củ sạc. Mã chỉ lưu trong Keychain trên iPhone này; lưu xong ô nhập tự ẩn.")
+        VStack(alignment: .leading, spacing: 10) {
+            Text("LIÊN KẾT TÀI KHOẢN MI HOME")
+                .font(.subheadline.weight(.black))
+                .foregroundStyle(Neon.cyan)
+            Text("Đăng nhập Xiaomi trong trình duyệt. Ứng dụng chỉ nhận Token của thiết bị thuộc tài khoản anh; không yêu cầu nhập mật khẩu hay OTP vào ứng dụng.")
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.7))
-            HStack(spacing: 8) {
-                TextField("Mã token 24 ký tự hex", text: $tokenInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.10)))
-                    .foregroundStyle(.white)
-                Button("Lưu mã") {
-                    ble.saveToken(hex: tokenInput)
-                    tokenInput = ""
+                .foregroundStyle(.white.opacity(0.72))
+
+            Button {
+                Task { await xiaomiLink.startLogin() }
+            } label: {
+                HStack {
+                    Image(systemName: "qrcode")
+                    Text(xiaomiLink.isBusy ? "ĐANG XỬ LÝ…" : "TẠO PHIÊN ĐĂNG NHẬP XIAOMI")
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
                 }
                 .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Neon.ink)
+                .padding(11)
+                .background(Neon.cyan, in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(.plain)
+            .disabled(xiaomiLink.isBusy)
+
+            if let loginURL = xiaomiLink.loginURL {
+                Button {
+                    openURL(loginURL)
+                } label: {
+                    Label("MỞ TRANG ĐĂNG NHẬP XIAOMI", systemImage: "safari")
+                        .font(.system(size: 11, weight: .bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(10)
+                        .background(Neon.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.55)))
+                }
+                .buttonStyle(.plain)
                 .foregroundStyle(Neon.cyan)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 9).fill(Neon.cyan.opacity(0.14)))
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.6), lineWidth: 1))
-                .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 24)
+
+                HStack(spacing: 8) {
+                    Text("Vùng Mi Home")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                    Spacer()
+                    Picker("Vùng Mi Home", selection: $xiaomiRegion) {
+                        Text("Singapore").tag("sg")
+                        Text("Trung Quốc").tag("cn")
+                        Text("Đài Loan").tag("tw")
+                        Text("Ấn Độ").tag("in")
+                        Text("Mỹ").tag("us")
+                        Text("Đức / EU").tag("de")
+                        Text("Nga").tag("ru")
+                    }
+                    .tint(Neon.cyan)
+                    .labelsHidden()
+                }
+
+                Button {
+                    Task { await xiaomiLink.checkLogin(region: xiaomiRegion) }
+                } label: {
+                    Label("TÔI ĐÃ ĐĂNG NHẬP – KIỂM TRA", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(10)
+                        .background(Neon.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.green.opacity(0.55)))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Neon.green)
+                .disabled(xiaomiLink.isBusy)
+            }
+
+            Text(xiaomiLink.status)
+                .font(.caption2)
+                .foregroundStyle(xiaomiLink.isAuthenticated ? Neon.green : Neon.amber)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(xiaomiLink.devices) { device in
+                Button {
+                    xiaomiLink.save(device, to: ble)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(device.name)
+                                .font(.system(size: 12, weight: .bold))
+                            Spacer()
+                            Image(systemName: "arrow.down.circle.fill")
+                                .foregroundStyle(Neon.green)
+                        }
+                        Text(device.model.isEmpty ? device.mac : "\(device.model) · \(device.mac)")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(10)
+                    .background(Neon.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Neon.green.opacity(0.45)))
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(12)
