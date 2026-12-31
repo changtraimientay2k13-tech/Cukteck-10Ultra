@@ -1431,9 +1431,10 @@ private struct XiaomiLoginSheet: View {
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                 if let url = client.loginPageURL {
-                    Button("Mở trang đăng nhập Xiaomi") { openURL(url) }
+                    Button("Mở trang đăng nhập Xiaomi (ngay trên máy này)") { openURL(url) }
                         .font(.footnote.weight(.bold))
                         .foregroundStyle(Neon.cyan)
+                        .multilineTextAlignment(.center)
                 }
                 if let error = client.errorText {
                     Text(error)

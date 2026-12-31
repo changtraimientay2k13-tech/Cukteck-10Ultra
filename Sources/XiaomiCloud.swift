@@ -124,8 +124,16 @@ final class XiaomiCloudClient: ObservableObject {
 
     private func run() async {
         do {
-            try await requestQrCode()
-            try await waitForConfirmation()
+            while !Task.isCancelled {
+                try await requestQrCode()
+                do {
+                    try await waitForConfirmation()
+                    break
+                } catch XiaomiCloudError.qrExpired {
+                    guard !Task.isCancelled else { return }
+                    status = "Mã QR cũ đã hết hạn, đang lấy mã QR mới…"
+                }
+            }
             guard !Task.isCancelled else { return }
             status = "Đã đăng nhập Xiaomi, đang lấy mã token của củ sạc…"
             try await fetchServiceToken()
@@ -180,33 +188,43 @@ final class XiaomiCloudClient: ObservableObject {
         if let timeout = payload["timeout"] as? Double, timeout > 0 { loginTimeout = timeout }
         let (imageData, _) = try await session.data(from: qrURL)
         qrImage = UIImage(data: imageData)
-        status = "Quét mã QR này bằng ứng dụng Mi Home (hoặc mở trang đăng nhập Xiaomi)."
+        status = "Quét mã QR này bằng ứng dụng Mi Home trên điện thoại khác (cùng tài khoản Xiaomi), hoặc bấm nút bên dưới để đăng nhập ngay trên máy này."
     }
 
     private func waitForConfirmation() async throws {
         guard let lpURL = longPollURL else { throw XiaomiCloudError.badResponse }
-        let deadline = Date().addingTimeInterval(loginTimeout)
-        while Date() < deadline {
+        // Đếm số lượt chờ thay vì giờ đồng hồ: khi app ra nền (sang Mi Home/Safari đăng nhập)
+        // thì đồng hồ dừng theo, quay lại app vẫn còn nguyên thời gian.
+        var attemptsLeft = max(3, Int(loginTimeout / 12))
+        while attemptsLeft > 0 {
             try Task.checkCancellation()
             var request = URLRequest(url: lpURL)
             request.httpMethod = "GET"
             request.timeoutInterval = 12
             do {
                 let (data, response) = try await session.data(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode == 200,
-                   let text = String(data: data, encoding: .utf8) {
-                    let payload = try Self.json(text)
-                    guard let ssecurity = payload["ssecurity"] as? String,
-                          let location = payload["location"] as? String else {
-                        throw XiaomiCloudError.badResponse
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode == 200, let text = String(data: data, encoding: .utf8) {
+                    let payload = (try? Self.json(text)) ?? [:]
+                    if let ssecurity = payload["ssecurity"] as? String, !ssecurity.isEmpty,
+                       let location = payload["location"] as? String {
+                        self.ssecurity = ssecurity
+                        if let uid = payload["userId"] { self.userId = "\(uid)" }
+                        self.locationURL = URL(string: location)
+                        return
                     }
-                    self.ssecurity = ssecurity
-                    if let uid = payload["userId"] { self.userId = "\(uid)" }
-                    self.locationURL = URL(string: location)
-                    return
+                    // Phiên QR đã hết hạn phía Xiaomi
+                    throw XiaomiCloudError.qrExpired
                 }
-            } catch let error as URLError where error.code != .cancelled {
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                attemptsLeft -= 1
+            } catch let error as URLError {
+                if Task.isCancelled { throw CancellationError() }
+                if error.code == .timedOut {
+                    attemptsLeft -= 1
+                } else {
+                    // Mất mạng hoặc app vừa quay lại từ nền: thử lại, không trừ lượt
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
             }
         }
         throw XiaomiCloudError.qrExpired
