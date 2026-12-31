@@ -120,7 +120,7 @@ enum AESCCM {
         let mac = try authenticationTag(plaintext, key: key, nonce: nonce, tagLength: tagLength)
         let s0 = try aesBlock(counterBlock(nonce: nonce, counter: 0), key: key)
         let encrypted = try cryptCTR(plaintext, key: key, nonce: nonce, startCounter: 1)
-        return encrypted + xor(mac, s0.prefix(tagLength))
+        return encrypted + xorPrefix(mac, s0.prefix(tagLength))
     }
 
     static func decrypt(_ input: Data, key: Data, nonce: Data, tagLength: Int) throws -> Data {
@@ -130,7 +130,7 @@ enum AESCCM {
         let plaintext = try cryptCTR(Data(encrypted), key: key, nonce: nonce, startCounter: 1)
         let expected = try authenticationTag(plaintext, key: key, nonce: nonce, tagLength: tagLength)
         let s0 = try aesBlock(counterBlock(nonce: nonce, counter: 0), key: key)
-        let tag = xor(expected, s0.prefix(tagLength))
+        let tag = xorPrefix(expected, s0.prefix(tagLength))
         guard constantTimeEqual(Data(tag), Data(suppliedTag)) else {
             throw CuktechCryptoError.authenticationFailed
         }
@@ -143,14 +143,14 @@ enum AESCCM {
         let length = plaintext.count
         b0.append(contentsOf: [UInt8((length >> 16) & 0xff), UInt8((length >> 8) & 0xff), UInt8(length & 0xff)])
         var mac = Data(repeating: 0, count: 16)
-        mac = try aesBlock(xor(b0, mac), key: key)
+        mac = try aesBlock(xorBlock(b0, mac), key: key)
         if !plaintext.isEmpty {
             let bytes = Array(plaintext)
             for offset in stride(from: 0, to: bytes.count, by: 16) {
                 let end = min(offset + 16, bytes.count)
                 var block = Data(bytes[offset..<end])
                 if block.count < 16 { block.append(Data(repeating: 0, count: 16 - block.count)) }
-                mac = try aesBlock(xor(mac, block), key: key)
+                mac = try aesBlock(xorBlock(mac, block), key: key)
             }
         }
         return mac.prefix(tagLength)
@@ -190,15 +190,15 @@ enum AESCCM {
                 }
             }
         }
-        guard status == kCCSuccess, moved == 16 else { throw CuktechCryptoError.cryptoFailure(status) }
+        guard status == kCCSuccess, moved == 16 else { throw CuktechCryptoError.cryptoFailure(Int(status)) }
         return output
     }
 
-    private static func xor(_ lhs: Data, _ rhs: Data.SubSequence) -> Data {
+    private static func xorPrefix(_ lhs: Data, _ rhs: Data.SubSequence) -> Data {
         Data(zip(lhs, rhs).map(^))
     }
 
-    private static func xor(_ lhs: Data, _ rhs: Data) -> Data {
+    private static func xorBlock(_ lhs: Data, _ rhs: Data) -> Data {
         Data(zip(lhs, rhs).map(^))
     }
 
