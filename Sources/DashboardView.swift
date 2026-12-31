@@ -106,7 +106,8 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 10) {
             heading("CHẾ ĐỘ SẠC")
             LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 9) {
-                ForEach(modes, id: \.0) { option in
+                ForEach(0..<modes.count, id: \.self) { index in
+                    let option = modes[index]
                     Button {
                         Task {
                             let success = await ble.setScene(option.1)
