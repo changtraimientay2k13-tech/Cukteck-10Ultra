@@ -15,15 +15,21 @@ struct DashboardView: View {
     var body: some View {
         GeometryReader { geo in
             let compact = geo.size.height < 760
-            VStack(spacing: compact ? 7 : 9) {
-                header.frame(height: compact ? 43 : 49)
-                gauge.frame(height: compact ? 154 : 174)
-                ports.frame(height: compact ? 158 : 178)
-                modePanel.frame(height: compact ? 104 : 116)
-                chargerPanel.frame(maxHeight: .infinity)
+            ScrollView(.vertical) {
+                VStack(spacing: compact ? 9 : 12) {
+                    header.frame(minHeight: 46)
+                    gauge.frame(height: compact ? 176 : 194)
+                    ports.frame(height: compact ? 190 : 206)
+                    modePanel
+                    chargerPanel
+                }
+                .padding(.horizontal, 13)
+                .padding(.top, 7)
+                .padding(.bottom, 22)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
-            .padding(.horizontal, 13).padding(.top, 3).padding(.bottom, 3)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .scrollIndicators(.visible)
+            .background(bg)
         }
         .background(bg.ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -54,7 +60,7 @@ struct DashboardView: View {
             Button { showBluetooth = true } label: {
                 HStack(spacing: 5) {
                     Circle().fill(ble.connectedName == nil ? Color.orange : Color.green).frame(width: 6, height: 6)
-                    Text(ble.connectedName == nil ? "Chưa kết nối" : "Đã kết nối")
+                    Text(ble.connectedName.map { "Đã kết nối \\($0)" } ?? "Chưa kết nối")
                         .font(.system(size: 9, weight: .bold)).lineLimit(1)
                 }
                 .foregroundStyle(ble.connectedName == nil ? .orange : .green)
