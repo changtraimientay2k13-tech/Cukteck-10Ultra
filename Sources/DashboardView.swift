@@ -6,6 +6,7 @@ struct DashboardView: View {
     @State private var timeout = "5 phút"
     @State private var actionMessage = ""
     @State private var showActionAlert = false
+    @State private var selectedTab = 0
     private let cyan = Color(red: 0.08, green: 0.94, blue: 0.92)
 
     private let modes: [(String, UInt8)] = [
@@ -14,30 +15,71 @@ struct DashboardView: View {
     ]
 
     var body: some View {
-        ZStack {
-            Color(red: 0.005, green: 0.025, blue: 0.04).ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 16) {
-                    header
+        GeometryReader { geometry in
+            VStack(spacing: 10) {
+                header.padding(.top, 4)
+
+                if selectedTab == 0 {
                     gauge
-                    LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
+                    LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 9) {
                         portCard(1, tint: .green)
                         portCard(2, tint: .cyan)
                         portCard(3, tint: .orange)
                         portCard(4, tint: .pink)
                     }
-                    modePanel
-                    settingsPanel
-                    bluetoothPanel
-                    Text("CUKTECH OS HUB · iOS").font(.caption2).foregroundStyle(.gray)
-                }.padding(14)
+                    .frame(maxHeight: .infinity)
+                } else if selectedTab == 1 {
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            modePanel
+                            settingsPanel
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        bluetoothPanel
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+
+                HStack(spacing: 8) {
+                    sectionButton("TỔNG QUAN", icon: "square.grid.2x2.fill", tab: 0)
+                    sectionButton("CHẾ ĐỘ", icon: "slider.horizontal.3", tab: 1)
+                    sectionButton("KẾT NỐI", icon: "antenna.radiowaves.left.and.right", tab: 2)
+                }
+                .padding(.top, 2)
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, max(geometry.safeAreaInsets.bottom, 8))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(Color(red: 0.005, green: 0.025, blue: 0.04).ignoresSafeArea())
         .alert("CUKTECH", isPresented: $showActionAlert) {
             Button("Đóng", role: .cancel) {}
         } message: {
             Text(actionMessage)
         }
+    }
+
+    private func sectionButton(_ title: String, icon: String, tab: Int) -> some View {
+        Button {
+            selectedTab = tab
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 16, weight: .semibold))
+                Text(title).font(.system(size: 9, weight: .bold))
+            }
+            .foregroundStyle(selectedTab == tab ? cyan : .white.opacity(0.55))
+            .frame(maxWidth: .infinity)
+            .frame(height: 42)
+            .background(selectedTab == tab ? cyan.opacity(0.13) : .white.opacity(0.035),
+                        in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(selectedTab == tab ? cyan.opacity(0.55) : .white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
     }
 
     private var header: some View {
@@ -68,9 +110,9 @@ struct DashboardView: View {
                     Text(ble.isAuthenticated ? "Dữ liệu từ thiết bị" : "Chờ xác thực MiOT")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }.frame(height: 245).padding(14)
+            }.frame(height: 158).padding(8)
             Text(ble.isAuthenticated ? "Đã giải mã AES-CCM · Cập nhật từ BLE" : "Không hiển thị số đo giả")
-                .font(.caption2).foregroundStyle(ble.isAuthenticated ? .green : .orange)
+                .font(.system(size: 10)).foregroundStyle(ble.isAuthenticated ? .green : .orange)
         }.panel()
     }
 
@@ -214,14 +256,14 @@ private struct PortControlCard: View {
     private var title: String { port == 4 ? "A" : "C\(port)" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(title).font(.headline.bold())
                 Spacer()
                 Circle().fill(isEnabled ? .green : .gray).frame(width: 8, height: 8)
             }
             Text(reading.map { String(format: "%.1f W", $0.watts) } ?? "— W")
-                .font(.system(size: 27, weight: .bold))
+                .font(.system(size: 23, weight: .bold))
             if let reading {
                 Text(String(format: "%.1f V · %.1f A", reading.voltageVolts, reading.currentAmps))
                     .font(.caption2)
@@ -233,13 +275,13 @@ private struct PortControlCard: View {
             }
             .font(.caption.bold())
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.vertical, 5)
             .foregroundStyle(canControl ? tint : .gray)
             .background(tint.opacity(canControl ? 0.12 : 0.04), in: RoundedRectangle(cornerRadius: 8))
             .disabled(!canControl)
         }
         .foregroundStyle(tint)
-        .frame(maxWidth: .infinity, minHeight: 135, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
         .padding(13)
         .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15).stroke(tint.opacity(0.7)))
