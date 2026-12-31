@@ -462,14 +462,29 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     private func processCommandNotification(_ packet: Data) async {
-        guard packet.count >= 6, packet[2] == 0x02, let keys = sessionKeys else { return }
-        try? write("001B", Data([0x00, 0x00, 0x03, 0x00]))
-        let low = UInt16(packet[4]) | (UInt16(packet[5]) << 8)
+        guard packet.count >= 4, let keys = sessionKeys else { return }
+        var encryptedPayload = Data()
+        if packet[2] == 0x02 {
+            try? write("001B", Data([0x00, 0x00, 0x03, 0x00]))
+            encryptedPayload = Data(packet.dropFirst(4))
+        } else if packet[2] == 0x00, packet.count >= 6 {
+            let frameCount = min(Int(packet[4]) | (Int(packet[5]) << 8), 100)
+            try? write("001B", Data([0x00, 0x00, 0x01, 0x01]))
+            for _ in 0..<frameCount {
+                guard let fragment = await waitNotification("cmd_recv", timeout: 3), fragment.count >= 2 else { break }
+                encryptedPayload.append(contentsOf: fragment.dropFirst(2))
+            }
+            try? write("001B", Data([0x00, 0x00, 0x01, 0x00]))
+        } else {
+            return
+        }
+        guard encryptedPayload.count >= 6 else { return }
+        let low = UInt16(encryptedPayload[0]) | (UInt16(encryptedPayload[1]) << 8)
         if low < lastDeviceCounterLow && (lastDeviceCounterLow - low) > 32768 { deviceCounterHigh &+= 1 }
         lastDeviceCounterLow = low
         let counter = (deviceCounterHigh << 16) | UInt32(low)
         do {
-            let plain = try keys.decrypt(Data(packet.dropFirst(6)), counter: counter)
+            let plain = try keys.decrypt(Data(encryptedPayload.dropFirst(2)), counter: counter)
             packetCount += 1
             latestPacket = plain.map { String(format: "%02X", $0) }.joined(separator: " ")
             guard plain.count >= 14, plain[1] == 0x20 else { return }
@@ -479,7 +494,9 @@ final class BLEManager: NSObject, ObservableObject {
             let valueLength = Int(plain[11])
             guard siid == 2, plain.count >= 13 + valueLength else { return }
             let valueBytes = Data(plain[13..<(13 + valueLength)])
-            let value = valueBytes.enumerated().reduce(UInt32(0)) { $0 | (UInt32($1.element) << ($1.offset * 8)) }
+            let value = valueBytes.enumerated().reduce(UInt32(0)) {
+                $0 | (UInt32($1.element) << ($1.offset * 8))
+            }
             if opcode == 0x03, let waiter = propertyWaiters.removeValue(forKey: piid) {
                 waiter.resume(returning: value)
             } else if opcode == 0x03 {
