@@ -181,11 +181,20 @@ struct DashboardView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text("POWER CONTROL")
+                Link(destination: URL(string: "https://zalo.me/84979004317")!) {
+                    HStack(spacing: 3) {
+                        Text("POWER CONTROL")
+                            .foregroundStyle(.white.opacity(0.55))
+                        Text("· ZALO")
+                            .foregroundStyle(Neon.cyan.opacity(0.95))
+                            .shadow(color: Neon.cyan.opacity(0.55), radius: 3)
+                    }
                     .font(.system(size: 7, weight: .semibold))
                     .tracking(2.4)
-                    .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                }
+                .buttonStyle(.plain)
             }
 
             Spacer(minLength: 2)
