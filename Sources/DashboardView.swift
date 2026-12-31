@@ -4,7 +4,6 @@ struct DashboardView: View {
     @EnvironmentObject private var ble: BLEManager
     @State private var selectedMode = "AI AUTO"
     @State private var timeout = "5 phút"
-    @State private var tokenText = ""
     @State private var actionMessage = ""
     @State private var showActionAlert = false
     private let cyan = Color(red: 0.08, green: 0.94, blue: 0.92)
@@ -33,13 +32,6 @@ struct DashboardView: View {
                     Text("CUKTECH OS HUB · iOS").font(.caption2).foregroundStyle(.gray)
                 }.padding(14)
             }
-        }
-        .alert("Nhập token MiOT của CUKTECH", isPresented: $ble.needsToken) {
-            TextField("24 ký tự hex (12 byte)", text: $tokenText)
-            Button("Lưu và xác thực") { ble.saveToken(hex: tokenText); tokenText = "" }
-            Button("Để sau", role: .cancel) {}
-        } message: {
-            Text("Token được lưu trong Keychain trên iPhone. Không nhập mật khẩu Mi Home ở đây. Cần token thiết bị 12 byte để mở khóa dữ liệu và điều khiển.")
         }
         .alert("CUKTECH", isPresented: $showActionAlert) {
             Button("Đóng", role: .cancel) {}
@@ -167,8 +159,10 @@ struct DashboardView: View {
                 Text("Thiết bị đã lưu · App sẽ tự kết nối khi mở lại")
                     .font(.caption2).foregroundStyle(.green)
             }
-            Button("CẬP NHẬT TOKEN MIOT") { ble.requestTokenUpdate() }
-                .font(.caption2.bold()).foregroundStyle(.secondary)
+            if !ble.isAuthenticated {
+                Text("Không cần nhập Token để kết nối. Số đo công suất và điều khiển cổng sẽ mở khi có xác thực MiOT.")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
             Button {
                 if ble.hasSavedDevice { ble.reconnectSaved() } else { ble.scan() }
             } label: {
