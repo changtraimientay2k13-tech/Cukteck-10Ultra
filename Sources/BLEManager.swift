@@ -64,7 +64,7 @@ final class BLEManager: NSObject, ObservableObject {
     private var characteristicRetryTask: Task<Void, Never>?
     private var pendingStatusAfterDisconnect: String?
     private var isReceivingCommandFragments = false
-    private var propertyWaiters: [UInt16: CheckedContinuation<UInt32?, Never>] = [:]
+    private var propertyWaiters: [UInt16: (token: UUID, continuation: CheckedContinuation<UInt32?, Never>)] = [:]
     private var pendingPropertyValues: [UInt16: UInt32] = [:]
 
     override init() {
@@ -191,6 +191,8 @@ final class BLEManager: NSObject, ObservableObject {
         characteristics.removeAll()
         notificationBuffers.removeAll()
         pendingPropertyValues.removeAll()
+        for (_, waiter) in propertyWaiters { waiter.continuation.resume(returning: nil) }
+        propertyWaiters.removeAll()
         protocolStatus = "Đang chờ xác thực"
     }
 
@@ -441,11 +443,13 @@ final class BLEManager: NSObject, ObservableObject {
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return nil }
             if let value = pendingPropertyValues.removeValue(forKey: piid) { return value }
             return await withCheckedContinuation { continuation in
-                propertyWaiters[piid] = continuation
+                let token = UUID()
+                propertyWaiters[piid] = (token, continuation)
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(5))
-                    guard let self, let waiter = self.propertyWaiters.removeValue(forKey: piid) else { return }
-                    waiter.resume(returning: nil)
+                    guard let self, let waiter = self.propertyWaiters[piid], waiter.token == token else { return }
+                    self.propertyWaiters.removeValue(forKey: piid)
+                    waiter.continuation.resume(returning: nil)
                 }
             }
         } catch {
@@ -463,6 +467,7 @@ final class BLEManager: NSObject, ObservableObject {
         miotSequence &+= 1
         let frame = buildMiotFrame(sequence: sequence, piid: piid, value: value,
                                    typeOverride: typeOverride, lengthOverride: lengthOverride)
+        pendingPropertyValues.removeValue(forKey: piid)
         do {
             let counter = sendCounter
             let encrypted = try keys.encrypt(frame, counter: counter)
@@ -472,11 +477,24 @@ final class BLEManager: NSObject, ObservableObject {
             try write("001A", Data([0x01, 0x00]) + counterPrefix + encrypted)
             sendCounter &+= 1
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return false }
+            // Củ sạc xử lý lệnh sau khi nhận xong khung, chờ một nhịp trước khi kiểm tra lại.
+            try? await Task.sleep(for: .milliseconds(250))
             // Do not treat the transport ACK as proof of a successful setting.
             return true
         } catch {
             return false
         }
+    }
+
+    /// Ghi xong phải đọc lại đúng giá trị mới coi là thành công; củ sạc có thể áp dụng chậm
+    /// nên đọc lại vài lần, mỗi lần bỏ qua giá trị tồn cũ.
+    private func verifyValue(_ piid: UInt16, expected: UInt32) async -> Bool {
+        for attempt in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(attempt == 0 ? 150 : 450))
+            pendingPropertyValues.removeValue(forKey: piid)
+            if let value = await getProperty(piid), value == expected { return true }
+        }
+        return false
     }
 
     private func buildMiotFrame(sequence: UInt8, piid: UInt16, value: UInt32?,
@@ -548,7 +566,7 @@ final class BLEManager: NSObject, ObservableObject {
                 $0 | (UInt32($1.element) << ($1.offset * 8))
             }
             if opcode == 0x03, let waiter = propertyWaiters.removeValue(forKey: piid) {
-                waiter.resume(returning: value)
+                waiter.continuation.resume(returning: value)
             } else if opcode == 0x03 {
                 pendingPropertyValues[piid] = value
             }
@@ -591,24 +609,24 @@ final class BLEManager: NSObject, ObservableObject {
         let bit = UInt32(1 << (port - 1))
         let updated = enabled ? (current | bit) : (current & ~bit)
         guard await setProperty(16, value: updated),
-              let verified = await getProperty(16), verified == updated else {
+              await verifyValue(16, expected: updated) else {
             status = "Chưa xác minh được trạng thái sau lệnh · Không báo thành công"
             return false
         }
-        portMask = verified
+        portMask = updated
         return true
     }
 
     func setScene(_ scene: UInt8) async -> Bool {
         guard await setProperty(5, value: UInt32(scene)),
-              let verified = await getProperty(5), verified == UInt32(scene) else { return false }
+              await verifyValue(5, expected: UInt32(scene)) else { return false }
         selectedScene = scene
         return true
     }
 
     func setScreenTimeout(_ timeout: UInt8) async -> Bool {
         guard await setProperty(6, value: UInt32(timeout)),
-              let verified = await getProperty(6), verified == UInt32(timeout) else { return false }
+              await verifyValue(6, expected: UInt32(timeout)) else { return false }
         screenTimeout = timeout
         return true
     }
@@ -616,7 +634,7 @@ final class BLEManager: NSObject, ObservableObject {
     func setBool(_ piid: UInt16, value: Bool) async -> Bool {
         let raw: UInt32 = value ? 1 : 0
         guard await setProperty(piid, value: raw),
-              let verified = await getProperty(piid), verified == raw else { return false }
+              await verifyValue(piid, expected: raw) else { return false }
         switch piid {
         case 0x0F: usbALowCurrent = value
         case 0x13: screenOffIdle = value
@@ -632,7 +650,7 @@ final class BLEManager: NSObject, ObservableObject {
         let clamped = max(0, min(1440, minutes))
         let piid = UInt16(8 + port)
         guard await setProperty(piid, value: UInt32(clamped), typeOverride: 3, lengthOverride: 2),
-              let verified = await getProperty(piid), verified == UInt32(clamped) else { return false }
+              await verifyValue(piid, expected: UInt32(clamped)) else { return false }
         portCountdowns[port] = UInt16(clamped)
         return true
     }
