@@ -98,12 +98,18 @@ struct DashboardView: View {
                 Button("NGẮT KẾT NỐI", action: ble.disconnect)
                     .font(.caption.bold()).foregroundStyle(.orange)
             }
-            Button(action: ble.scan) {
-                Label(ble.isScanning ? "ĐANG QUÉT…" : "QUÉT THIẾT BỊ",
-                      systemImage: "magnifyingglass")
+            if ble.hasSavedDevice {
+                Text("Thiết bị đã lưu · App sẽ tự kết nối khi mở lại")
+                    .font(.caption2).foregroundStyle(.green)
+            }
+            Button {
+                if ble.hasSavedDevice { ble.reconnectSaved() } else { ble.scan() }
+            } label: {
+                Label(ble.isScanning ? "ĐANG QUÉT…" : (ble.hasSavedDevice ? "KẾT NỐI LẠI" : "QUÉT THIẾT BỊ"),
+                      systemImage: ble.hasSavedDevice ? "arrow.clockwise" : "magnifyingglass")
                     .frame(maxWidth: .infinity).padding(12)
                     .background(cyan.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
-            }.disabled(ble.isScanning)
+            }.disabled(ble.isScanning || ble.connectedName != nil)
             if !ble.discovered.isEmpty {
                 Divider().overlay(.cyan.opacity(0.3))
                 Text("DỊCH VỤ / ĐẶC TÍNH BLE").font(.caption.bold()).foregroundStyle(cyan)
