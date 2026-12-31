@@ -389,11 +389,13 @@ final class BLEManager: NSObject, ObservableObject {
         miotSequence &+= 1
         let frame = buildMiotFrame(sequence: sequence, piid: piid, value: nil)
         do {
-            let encrypted = try keys.encrypt(frame, counter: sendCounter)
+            let counter = sendCounter
+            let encrypted = try keys.encrypt(frame, counter: counter)
             sendCounter &+= 1
+            let counterPrefix = Data([UInt8(counter & 0xff), UInt8((counter >> 8) & 0xff)])
             try write("001A", Data([0x00, 0x00, 0x00, 0x00, 0x01, 0x00]))
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x01]) else { return nil }
-            try write("001A", Data([0x01, 0x00]) + encrypted)
+            try write("001A", Data([0x01, 0x00]) + counterPrefix + encrypted)
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return nil }
             if let value = pendingPropertyValues.removeValue(forKey: piid) { return value }
             return await withCheckedContinuation { continuation in
@@ -415,11 +417,13 @@ final class BLEManager: NSObject, ObservableObject {
         miotSequence &+= 1
         let frame = buildMiotFrame(sequence: sequence, piid: piid, value: value)
         do {
-            let encrypted = try keys.encrypt(frame, counter: sendCounter)
+            let counter = sendCounter
+            let encrypted = try keys.encrypt(frame, counter: counter)
             sendCounter &+= 1
+            let counterPrefix = Data([UInt8(counter & 0xff), UInt8((counter >> 8) & 0xff)])
             try write("001A", Data([0x00, 0x00, 0x00, 0x00, 0x01, 0x00]))
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x01]) else { return false }
-            try write("001A", Data([0x01, 0x00]) + encrypted)
+            try write("001A", Data([0x01, 0x00]) + counterPrefix + encrypted)
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return false }
             // Do not treat the transport ACK as proof of a successful setting.
             return true
