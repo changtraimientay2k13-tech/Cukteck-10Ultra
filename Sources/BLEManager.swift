@@ -60,6 +60,7 @@ final class BLEManager: NSObject, ObservableObject {
     private var lastDeviceCounterLow: UInt16 = 0
     private var miotSequence: UInt8 = 1
     private var commandInFlight = false
+    private var characteristicRetryTask: Task<Void, Never>?
     private var isReceivingCommandFragments = false
     private var propertyWaiters: [UInt16: CheckedContinuation<UInt32?, Never>] = [:]
     private var pendingPropertyValues: [UInt16: UInt32] = [:]
@@ -177,6 +178,8 @@ final class BLEManager: NSObject, ObservableObject {
         portReadings.removeAll()
         totalWatts = 0
         portMask = nil
+        characteristicRetryTask?.cancel()
+        characteristicRetryTask = nil
         screenOffIdle = nil
         screenDirLock = nil
         usbALowCurrent = nil
@@ -701,22 +704,43 @@ extension BLEManager: CBCentralManagerDelegate {
 extension BLEManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         Task { @MainActor in
-            guard error == nil else { status = "Không đọc được dịch vụ BLE"; return }
+            if let error {
+                status = "Không đọc được dịch vụ BLE: \(error.localizedDescription)"
+                return
+            }
             let services = peripheral.services ?? []
             hasMiotService = services.contains { $0.uuid == CuktechMiot.serviceUUID }
             isCuktechDevice = hasMiotService
-            guard hasMiotService else {
+            guard let miotService = services.first(where: { $0.uuid == CuktechMiot.serviceUUID }) else {
                 status = "Không thấy dịch vụ FE95 · Có thể không phải CUKTECH 10 Ultra"
                 return
             }
             status = "Đã nhận diện dịch vụ Xiaomi MiOT FE95"
-            services.forEach { peripheral.discoverCharacteristics(nil, for: $0) }
+            peripheral.discoverCharacteristics(nil, for: miotService)
+            scheduleCharacteristicRetry(peripheral: peripheral, service: miotService)
+        }
+    }
+
+    private func scheduleCharacteristicRetry(peripheral: CBPeripheral, service: CBService) {
+        characteristicRetryTask?.cancel()
+        characteristicRetryTask = Task { [weak self] in
+            for _ in 0..<4 {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.characteristic("001B") != nil && self.characteristic("0019") != nil { return }
+                guard self.connectedPeripheral === peripheral else { return }
+                self.status = "Đang đọc lại đặc trưng MiOT…"
+                peripheral.discoverCharacteristics(nil, for: service)
+            }
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         Task { @MainActor in
-            guard error == nil else { return }
+            if let error {
+                status = "Lỗi đọc đặc trưng BLE: \(error.localizedDescription)"
+                return
+            }
             for c in service.characteristics ?? [] {
                 characteristics[c.uuid.uuidString.lowercased()] = c
                 let p = c.properties

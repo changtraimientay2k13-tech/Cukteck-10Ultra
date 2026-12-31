@@ -1109,13 +1109,14 @@ private struct PortRoutingCanvas: View {
         let centerX = size.width / 2
         let rowOne = routeHeight + cardHeight * 0.58
         let rowTwo = routeHeight + cardHeight + rowSpacing + cardHeight * 0.58
-        // Kênh giữa rộng 58pt: mép trong của mỗi thẻ cổng cách tâm 29pt.
+        // Bốn nhánh đi trong kênh giữa, mỗi nhánh một làn riêng để không cắt nhau:
+        // hàng trên (C1, C2) đi làn ngoài, hàng dưới (C3, A) đi làn trong.
         let edge: CGFloat = 29
         let runs: [(side: CGFloat, rowY: CGFloat, trunk: CGFloat, port: Int)] = [
-            (-1, rowOne, 3.5, 1),
-            (1, rowOne, 3.5, 2),
-            (-1, rowTwo, 7.5, 3),
-            (1, rowTwo, 7.5, 4)
+            (-1, rowOne, 12, 1),
+            (1, rowOne, 12, 2),
+            (-1, rowTwo, 4, 3),
+            (1, rowTwo, 4, 4)
         ]
         for run in runs {
             let tint = portTint(run.port)
