@@ -8,6 +8,13 @@ struct BLECharacteristicInfo: Identifiable {
     let properties: String
 }
 
+struct NearbyDevice: Identifiable {
+    let id: UUID
+    let name: String
+    let rssi: Int
+    let peripheral: CBPeripheral?
+}
+
 @MainActor
 final class BLEManager: NSObject, ObservableObject {
     @Published var status = "Đang kiểm tra Bluetooth"
@@ -21,21 +28,58 @@ final class BLEManager: NSObject, ObservableObject {
     @Published var firmwareVersion = "Chưa đọc"
     @Published var hasMiotService = false
     @Published private(set) var hasSavedDevice = UserDefaults.standard.string(forKey: Self.savedPeripheralKey) != nil
+    @Published var isAuthenticated = false
+    @Published var needsToken = false
+    @Published var portReadings: [Int: CuktechPortReading] = [:]
+    @Published var totalWatts = 0.0
+    @Published var portMask: UInt32?
+    @Published var selectedScene: UInt8?
+    @Published var screenTimeout: UInt8?
+    @Published var protocolStatus = "Chưa xác thực MiOT"
 
     private static let savedPeripheralKey = "cuktech.savedPeripheralUUID"
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
+    private var characteristics: [String: CBCharacteristic] = [:]
     private var reconnectTask: Task<Void, Never>?
+    private var pollingTask: Task<Void, Never>?
     private var isConnecting = false
     private var userRequestedDisconnect = false
     private var isAutomaticReconnect = false
+    private var notificationBuffers: [String: [Data]] = [:]
+    private var notificationWaiters: [String: CheckedContinuation<Data?, Never>] = [:]
+    private var sessionKeys: CuktechSessionKeys?
+    private var sendCounter: UInt32 = 0
+    private var deviceCounterHigh: UInt32 = 0
+    private var lastDeviceCounterLow: UInt16 = 0
+    private var miotSequence: UInt8 = 1
+    private var propertyWaiters: [UInt16: CheckedContinuation<UInt32?, Never>] = [:]
+    private var pendingPropertyValues: [UInt16: UInt32] = [:]
 
     override init() {
         super.init()
         central = CBCentralManager(delegate: self, queue: .main)
     }
 
-    // Called automatically when CoreBluetooth becomes ready, including after app relaunch.
+    func saveToken(hex: String) {
+        let normalized = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: ":", with: "")
+        guard normalized.count == 24, let token = Data(hexString: normalized), token.count == 12 else {
+            status = "Token không hợp lệ · Cần đúng 24 ký tự hex"
+            return
+        }
+        do {
+            try CuktechSecrets.saveToken(token)
+            needsToken = false
+            if connectedPeripheral != nil && hasMiotService {
+                Task { await authenticateAndStart() }
+            }
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
     private func reconnectSavedDeviceIfPossible() {
         guard !userRequestedDisconnect,
               let rawID = UserDefaults.standard.string(forKey: Self.savedPeripheralKey),
@@ -43,18 +87,15 @@ final class BLEManager: NSObject, ObservableObject {
               central.state == .poweredOn,
               connectedPeripheral == nil,
               !isConnecting else { return }
-
         isAutomaticReconnect = true
         status = "Đang tự kết nối CUKTECH đã lưu…"
-        let matches = central.retrievePeripherals(withIdentifiers: [id])
-        if let peripheral = matches.first {
+        if let peripheral = central.retrievePeripherals(withIdentifiers: [id]).first {
             beginConnection(to: peripheral)
         } else {
-            // Some peripherals are not returned until they advertise again.
             devices.removeAll()
             isScanning = true
             central.scanForPeripherals(withServices: nil)
-            status = "Đang tìm lại CUKTECH đã ghép nối…"
+            status = "Đang tìm lại CUKTECH đã lưu…"
         }
     }
 
@@ -64,7 +105,7 @@ final class BLEManager: NSObject, ObservableObject {
         isConnecting = true
         connectedPeripheral = peripheral
         peripheral.delegate = self
-        status = isAutomaticReconnect ? "Đang kết nối lại với CUKTECH…" : "Đang kết nối BLE…"
+        status = isAutomaticReconnect ? "Đang kết nối lại…" : "Đang kết nối BLE…"
         central.connect(peripheral, options: nil)
     }
 
@@ -85,7 +126,7 @@ final class BLEManager: NSObject, ObservableObject {
             self.isScanning = false
             self.status = self.devices.isEmpty
                 ? "Chưa thấy thiết bị · Đưa củ sạc lại gần iPhone"
-                : "Tìm thấy thiết bị BLE · Chọn thiết bị để kết nối"
+                : "Tìm thấy thiết bị BLE · Chọn để kết nối"
         }
     }
 
@@ -93,16 +134,10 @@ final class BLEManager: NSObject, ObservableObject {
         guard let item = devices.first(where: { $0.id == id }), let peripheral = item.peripheral else { return }
         userRequestedDisconnect = false
         reconnectTask?.cancel()
-        // Save only a device the user explicitly selected; reuse its stable CoreBluetooth identifier.
         UserDefaults.standard.set(id.uuidString, forKey: Self.savedPeripheralKey)
         hasSavedDevice = true
         isAutomaticReconnect = false
-        discovered.removeAll()
-        latestPacket = "Chưa nhận dữ liệu"
-        packetCount = 0
-        hasMiotService = false
-        isCuktechDevice = false
-        firmwareVersion = "Chưa đọc"
+        resetSession()
         beginConnection(to: peripheral)
     }
 
@@ -114,15 +149,27 @@ final class BLEManager: NSObject, ObservableObject {
     func disconnect() {
         userRequestedDisconnect = true
         reconnectTask?.cancel()
+        pollingTask?.cancel()
         central.stopScan()
         isScanning = false
-        // Keep the remembered identifier: the next app launch can reconnect automatically.
         if let peripheral = connectedPeripheral {
             central.cancelPeripheralConnection(peripheral)
         } else {
             isConnecting = false
             status = "Đã ngắt kết nối"
         }
+    }
+
+    private func resetSession() {
+        sessionKeys = nil
+        isAuthenticated = false
+        portReadings.removeAll()
+        totalWatts = 0
+        portMask = nil
+        characteristics.removeAll()
+        notificationBuffers.removeAll()
+        pendingPropertyValues.removeAll()
+        protocolStatus = "Đang chờ xác thực"
     }
 
     private func scheduleReconnect() {
@@ -134,13 +181,349 @@ final class BLEManager: NSObject, ObservableObject {
             self.reconnectSavedDeviceIfPossible()
         }
     }
-}
 
-struct NearbyDevice: Identifiable {
-    let id: UUID
-    let name: String
-    let rssi: Int
-    let peripheral: CBPeripheral?
+    private func key(_ uuid: String) -> String { uuid.lowercased() }
+    private func characteristic(_ shortUUID: String) -> CBCharacteristic? {
+        characteristics[key(CuktechMiot.uuid(shortUUID))]
+    }
+
+    private func write(_ shortUUID: String, _ data: Data) throws {
+        guard let peripheral = connectedPeripheral,
+              let characteristic = characteristic(shortUUID) else {
+            throw CuktechCryptoError.invalidFrame
+        }
+        let type: CBCharacteristicWriteType = characteristic.properties.contains(.write)
+            ? .withResponse : .withoutResponse
+        peripheral.writeValue(data, for: characteristic, type: type)
+    }
+
+    private func notify(_ name: String, data: Data) {
+        if let waiter = notificationWaiters.removeValue(forKey: name) {
+            waiter.resume(returning: data)
+        } else {
+            var queue = notificationBuffers[name, default: []]
+            if queue.count >= 100 { queue.removeFirst() }
+            queue.append(data)
+            notificationBuffers[name] = queue
+        }
+    }
+
+    private func waitNotification(_ name: String, timeout: Double = 4) async -> Data? {
+        if var queue = notificationBuffers[name], !queue.isEmpty {
+            let first = queue.removeFirst()
+            notificationBuffers[name] = queue
+            return first
+        }
+        return await withCheckedContinuation { continuation in
+            notificationWaiters[name] = continuation
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                guard let self, let pending = self.notificationWaiters.removeValue(forKey: name) else { return }
+                pending.resume(returning: nil)
+            }
+        }
+    }
+
+    private func subscribe(_ shortUUID: String) {
+        guard let peripheral = connectedPeripheral, let c = characteristic(shortUUID) else { return }
+        peripheral.setNotifyValue(true, for: c)
+    }
+
+    private func authenticateAndStart() async {
+        guard !isAuthenticated, let token = CuktechSecrets.loadToken() else {
+            needsToken = true
+            protocolStatus = "Cần token MiOT 12 byte để đọc dữ liệu thật"
+            status = "Đã nhận diện FE95 · Cần cấu hình token MiOT"
+            return
+        }
+        guard characteristic("0010") != nil, characteristic("0019") != nil,
+              characteristic("001A") != nil, characteristic("001B") != nil else {
+            status = "Thiếu kênh xác thực MiOT · Không thể đăng nhập"
+            return
+        }
+        do {
+            status = "Đang xác thực MiOT với CUKTECH…"
+            notificationBuffers.removeAll()
+            try write("0010", Data([0xA4]))
+            guard let initResponse = await waitNotification("auth_data", timeout: 5), initResponse.count >= 3 else {
+                throw CuktechCryptoError.invalidFrame
+            }
+            var initAck = initResponse
+            initAck[2] = initAck[2] &+ 1
+            try write("0019", initAck)
+
+            var keyExchange = await waitNotification("auth_data", timeout: 6)
+            if let candidate = keyExchange, candidate.count < 20, candidate.count >= 3, candidate[2] == 0x04 {
+                keyExchange = await waitNotification("auth_data", timeout: 12)
+            }
+            guard let keyData = keyExchange, keyData.count >= 4 else {
+                throw CuktechCryptoError.invalidFrame
+            }
+            let placeholder = Data([0x00, 0x00, 0x05, 0x01]) + Data(repeating: 0xF2, count: keyData.count - 4)
+            try write("0019", placeholder)
+            try await Task.sleep(for: .milliseconds(600))
+            notificationBuffers["auth_data"] = []
+
+            subscribe("0010")
+            try await Task.sleep(for: .milliseconds(100))
+            try write("0010", Data([0x24, 0x00, 0x00, 0x00]))
+
+            let appRandom = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+            try write("0019", Data([0x00, 0x00, 0x00, 0x0B, 0x01, 0x00]))
+            guard await waitNotification("auth_data") == Data([0x00, 0x00, 0x01, 0x01]) else {
+                throw CuktechCryptoError.invalidFrame
+            }
+            try write("0019", Data([0x01, 0x00]) + appRandom)
+            guard await waitNotification("auth_data") == Data([0x00, 0x00, 0x01, 0x00]) else {
+                throw CuktechCryptoError.invalidFrame
+            }
+
+            guard let deviceRandomRaw = await receiveAuthPayload(), deviceRandomRaw.count >= 16,
+                  let deviceHMACRaw = await receiveAuthPayload(), deviceHMACRaw.count >= 32 else {
+                throw CuktechCryptoError.invalidFrame
+            }
+            let deviceRandom = Data(deviceRandomRaw.prefix(16))
+            let suppliedHMAC = Data(deviceHMACRaw.prefix(32))
+            let keys = try CuktechSessionKeys(token: token, appRandom: appRandom, deviceRandom: deviceRandom)
+            guard keys.verifyDevice(random: deviceRandom, appRandom: appRandom, supplied: suppliedHMAC) else {
+                throw CuktechCryptoError.authenticationFailed
+            }
+            sessionKeys = keys
+
+            try write("0019", Data([0x00, 0x00, 0x00, 0x0A, 0x01, 0x00]))
+            guard await waitNotification("auth_data") == Data([0x00, 0x00, 0x01, 0x01]) else {
+                throw CuktechCryptoError.invalidFrame
+            }
+            try write("0019", Data([0x01, 0x00]) + keys.appProof(appRandom: appRandom, deviceRandom: deviceRandom))
+            _ = await waitNotification("auth_data", timeout: 3)
+
+            // The charger performs a second challenge/response before reporting 0x21.
+            var responseData: Data?
+            let phaseDeadline = Date().addingTimeInterval(8)
+            while Date() < phaseDeadline {
+                guard let packet = await waitNotification("auth_data", timeout: 1) else { continue }
+                if packet.count >= 3 && packet[2] == 0x0D {
+                    try write("0019", Data([0x00, 0x00, 0x03, 0x00]))
+                } else if packet.count >= 3 && packet[2] == 0x0C {
+                    responseData = packet
+                    try write("0019", Data([0x00, 0x00, 0x03, 0x00]))
+                    try write("0019", Data([0x00, 0x00, 0x00, 0x0A, 0x01, 0x00]))
+                } else if packet == Data([0x00, 0x00, 0x01, 0x01]) || packet == Data([0x00, 0x00, 0x01, 0x00]) {
+                    break
+                }
+            }
+            if let responseData, responseData.count > 3 {
+                try write("0019", Data([0x01, 0x00, 0x0C]) + responseData.dropFirst(3))
+                _ = await waitNotification("auth_data", timeout: 3)
+            }
+
+            guard let result = await waitNotification("auth_ctrl", timeout: 6), let code = result.first,
+                  code == 0x21 || code == 0x11 else {
+                throw CuktechCryptoError.authenticationFailed
+            }
+            isAuthenticated = true
+            protocolStatus = "MiOT đã xác thực · AES-CCM hoạt động"
+            status = "Đã xác thực CUKTECH · Đang đọc dữ liệu"
+            sendCounter = 0
+            deviceCounterHigh = 0
+            lastDeviceCounterLow = 0
+            await drainInitialNotifications()
+            await refreshAllProperties()
+            startPolling()
+        } catch {
+            sessionKeys = nil
+            isAuthenticated = false
+            protocolStatus = "Xác thực thất bại"
+            status = "Không xác thực được MiOT: \(error.localizedDescription)"
+        }
+    }
+
+    private func receiveAuthPayload() async -> Data? {
+        guard let packet = await waitNotification("auth_data", timeout: 5), packet.count >= 4 else { return nil }
+        if packet[2] == 0x02 {
+            try? write("0019", Data([0x00, 0x00, 0x03, 0x00]))
+            return Data(packet.dropFirst(4))
+        }
+        if packet[2] == 0x00, packet.count >= 6 {
+            let count = min(Int(packet[4]) | (Int(packet[5]) << 8), 100)
+            try? write("0019", Data([0x00, 0x00, 0x01, 0x01]))
+            var payload = Data()
+            for _ in 0..<count {
+                guard let frame = await waitNotification("auth_data", timeout: 4), frame.count >= 2 else { break }
+                payload.append(contentsOf: frame.dropFirst(2))
+            }
+            try? write("0019", Data([0x00, 0x00, 0x01, 0x00]))
+            return payload
+        }
+        return nil
+    }
+
+    private func drainInitialNotifications() async {
+        for packet in notificationBuffers["cmd_recv"] ?? [] {
+            await processCommandNotification(packet)
+        }
+        notificationBuffers["cmd_recv"] = []
+    }
+
+    private func startPolling() {
+        pollingTask?.cancel()
+        pollingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isAuthenticated else { break }
+                _ = await self.getProperty(3)
+                _ = await self.getProperty(4)
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private func refreshAllProperties() async {
+        for piid in [1, 2, 3, 4, 5, 6, 16] {
+            _ = await getProperty(UInt16(piid))
+        }
+    }
+
+    private func getProperty(_ piid: UInt16) async -> UInt32? {
+        guard isAuthenticated, let keys = sessionKeys else { return nil }
+        let sequence = miotSequence
+        miotSequence &+= 1
+        let frame = buildMiotFrame(sequence: sequence, piid: piid, value: nil)
+        do {
+            let encrypted = try keys.encrypt(frame, counter: sendCounter)
+            sendCounter &+= 1
+            try write("001A", Data([0x00, 0x00, 0x00, 0x00, 0x01, 0x00]))
+            guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x01]) else { return nil }
+            try write("001A", Data([0x01, 0x00]) + encrypted)
+            guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return nil }
+            if let value = pendingPropertyValues.removeValue(forKey: piid) { return value }
+            return await withCheckedContinuation { continuation in
+                propertyWaiters[piid] = continuation
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    guard let self, let waiter = self.propertyWaiters.removeValue(forKey: piid) else { return }
+                    waiter.resume(returning: nil)
+                }
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    private func setProperty(_ piid: UInt16, value: UInt32) async -> Bool {
+        guard isAuthenticated, let keys = sessionKeys else { return false }
+        let sequence = miotSequence
+        miotSequence &+= 1
+        let frame = buildMiotFrame(sequence: sequence, piid: piid, value: value)
+        do {
+            let encrypted = try keys.encrypt(frame, counter: sendCounter)
+            sendCounter &+= 1
+            try write("001A", Data([0x00, 0x00, 0x00, 0x00, 0x01, 0x00]))
+            guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x01]) else { return false }
+            try write("001A", Data([0x01, 0x00]) + encrypted)
+            guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return false }
+            // Do not treat the transport ACK as proof of a successful setting.
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func buildMiotFrame(sequence: UInt8, piid: UInt16, value: UInt32?) -> Data {
+        let bytes: Data
+        let type: UInt16
+        let opcode: UInt8
+        if let value {
+            opcode = 0x00
+            if value <= 0xFF { bytes = Data([UInt8(value)]); type = 1 }
+            else { bytes = value.littleEndianData; type = 5 }
+        } else {
+            opcode = 0x02
+            bytes = Data([0])
+            type = 1
+        }
+        let tl = (type << 12) | UInt16(bytes.count)
+        let total = 11 + bytes.count
+        return Data([UInt8(total), 0x20, sequence, 0x00, opcode, 0x01, 0x02,
+                     UInt8(piid & 0xff), UInt8((piid >> 8) & 0xff),
+                     UInt8(tl & 0xff), UInt8((tl >> 8) & 0xff)]) + bytes
+    }
+
+    private func processCommandNotification(_ packet: Data) async {
+        guard packet.count >= 5, packet[2] == 0x02, let keys = sessionKeys else { return }
+        try? write("001B", Data([0x00, 0x00, 0x03, 0x00]))
+        let low = UInt16(packet[4]) | (UInt16(packet[5]) << 8)
+        if low < lastDeviceCounterLow && (lastDeviceCounterLow - low) > 32768 { deviceCounterHigh &+= 1 }
+        lastDeviceCounterLow = low
+        let counter = (deviceCounterHigh << 16) | UInt32(low)
+        do {
+            let plain = try keys.decrypt(Data(packet.dropFirst(6)), counter: counter)
+            packetCount += 1
+            latestPacket = plain.map { String(format: "%02X", $0) }.joined(separator: " ")
+            guard plain.count >= 14, plain[1] == 0x20 else { return }
+            let opcode = plain[4]
+            let siid = plain[6]
+            let piid = UInt16(plain[7]) | (UInt16(plain[8]) << 8)
+            let valueLength = Int(plain[11])
+            guard siid == 2, plain.count >= 13 + valueLength else { return }
+            let valueBytes = Data(plain[13..<(13 + valueLength)])
+            let value = valueBytes.reduce(UInt32(0)) { $0 | (UInt32($1) << (8 * UInt32(valueBytes.firstIndex(of: $1) ?? 0))) }
+            if opcode == 0x03, let waiter = propertyWaiters.removeValue(forKey: piid) {
+                waiter.resume(returning: value)
+            } else if opcode == 0x03 {
+                pendingPropertyValues[piid] = value
+            }
+            if opcode == 0x03 || opcode == 0x04 {
+                applyProperty(piid: piid, bytes: valueBytes, value: value)
+            }
+        } catch {
+            status = "Gói mã hóa không hợp lệ · Đang đồng bộ lại"
+        }
+    }
+
+    private func applyProperty(piid: UInt16, bytes: Data, value: UInt32) {
+        switch piid {
+        case 1...4:
+            let raw = Array(bytes)
+            if let reading = CuktechPortReading.decode(raw, port: Int(piid)) {
+                portReadings[Int(piid)] = reading
+                totalWatts = portReadings.values.reduce(0) { $0 + $1.watts }
+            }
+        case 5: selectedScene = UInt8(truncatingIfNeeded: value)
+        case 6: screenTimeout = UInt8(truncatingIfNeeded: value)
+        case 16: portMask = value
+        default: break
+        }
+    }
+
+    func setPort(_ port: Int, enabled: Bool) async -> Bool {
+        guard (1...4).contains(port), let current = await getProperty(16) else {
+            status = "Không đọc được trạng thái các cổng · Đã hủy lệnh để bảo vệ cổng khác"
+            return false
+        }
+        let bit = UInt32(1 << (port - 1))
+        let updated = enabled ? (current | bit) : (current & ~bit)
+        guard await setProperty(16, value: updated),
+              let verified = await getProperty(16), verified == updated else {
+            status = "Chưa xác minh được trạng thái sau lệnh · Không báo thành công"
+            return false
+        }
+        portMask = verified
+        return true
+    }
+
+    func setScene(_ scene: UInt8) async -> Bool {
+        guard await setProperty(5, value: UInt32(scene)),
+              let verified = await getProperty(5), verified == UInt32(scene) else { return false }
+        selectedScene = scene
+        return true
+    }
+
+    func setScreenTimeout(_ timeout: UInt8) async -> Bool {
+        guard await setProperty(6, value: UInt32(timeout)),
+              let verified = await getProperty(6), verified == UInt32(timeout) else { return false }
+        screenTimeout = timeout
+        return true
+    }
 }
 
 extension BLEManager: CBCentralManagerDelegate {
@@ -187,9 +570,7 @@ extension BLEManager: CBCentralManagerDelegate {
             connectedPeripheral = peripheral
             peripheral.delegate = self
             connectedName = peripheral.name ?? "CUKTECH 10 Ultra"
-            status = isAutomaticReconnect
-                ? "Đã tự động kết nối · Đang xác minh dịch vụ"
-                : "Đã kết nối · Đang xác minh dịch vụ CUKTECH"
+            status = isAutomaticReconnect ? "Đã tự kết nối · Đang xác minh…" : "Đã kết nối · Đang xác minh…"
             isAutomaticReconnect = false
             peripheral.discoverServices([CuktechMiot.serviceUUID])
         }
@@ -209,15 +590,9 @@ extension BLEManager: CBCentralManagerDelegate {
             isConnecting = false
             connectedPeripheral = nil
             connectedName = nil
-            discovered.removeAll()
-            hasMiotService = false
-            isCuktechDevice = false
-            if userRequestedDisconnect {
-                status = "Đã ngắt kết nối"
-            } else {
-                status = "Mất kết nối · Đang tự kết nối lại…"
-                scheduleReconnect()
-            }
+            resetSession()
+            if userRequestedDisconnect { status = "Đã ngắt kết nối" }
+            else { status = "Mất kết nối · Đang tự kết nối lại…"; scheduleReconnect() }
         }
     }
 }
@@ -229,9 +604,11 @@ extension BLEManager: CBPeripheralDelegate {
             let services = peripheral.services ?? []
             hasMiotService = services.contains { $0.uuid == CuktechMiot.serviceUUID }
             isCuktechDevice = hasMiotService
-            status = hasMiotService
-                ? "Đã nhận diện dịch vụ Xiaomi MiOT FE95"
-                : "Không thấy dịch vụ FE95 · Có thể không phải CUKTECH 10 Ultra"
+            guard hasMiotService else {
+                status = "Không thấy dịch vụ FE95 · Có thể không phải CUKTECH 10 Ultra"
+                return
+            }
+            status = "Đã nhận diện dịch vụ Xiaomi MiOT FE95"
             services.forEach { peripheral.discoverCharacteristics(nil, for: $0) }
         }
     }
@@ -239,44 +616,81 @@ extension BLEManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         Task { @MainActor in
             guard error == nil else { return }
-            for characteristic in service.characteristics ?? [] {
-                let properties = characteristic.properties
+            for c in service.characteristics ?? [] {
+                characteristics[c.uuid.uuidString.lowercased()] = c
+                let p = c.properties
                 var flags: [String] = []
-                if properties.contains(.read) { flags.append("Read") }
-                if properties.contains(.write) || properties.contains(.writeWithoutResponse) { flags.append("Write") }
-                if properties.contains(.notify) || properties.contains(.indicate) { flags.append("Notify") }
-                discovered.append(BLECharacteristicInfo(
-                    id: characteristic.uuid.uuidString,
-                    service: service.uuid.uuidString,
-                    properties: flags.isEmpty ? "—" : flags.joined(separator: " · ")
-                ))
-                if characteristic.uuid == CuktechMiot.firmwareUUID && properties.contains(.read) {
-                    peripheral.readValue(for: characteristic)
+                if p.contains(.read) { flags.append("Read") }
+                if p.contains(.write) || p.contains(.writeWithoutResponse) { flags.append("Write") }
+                if p.contains(.notify) || p.contains(.indicate) { flags.append("Notify") }
+                discovered.append(BLECharacteristicInfo(id: c.uuid.uuidString, service: service.uuid.uuidString,
+                    properties: flags.isEmpty ? "—" : flags.joined(separator: " · ")))
+                if c.uuid == CuktechMiot.firmwareUUID && p.contains(.read) { peripheral.readValue(for: c) }
+            }
+            if characteristic("001B") != nil && characteristic("001A") != nil && characteristic("0019") != nil {
+                subscribe("001B")
+                subscribe("001A")
+                subscribe("0019")
+                status = "Đã thấy kênh MiOT · Đang chuẩn bị xác thực"
+                if CuktechSecrets.loadToken() == nil { needsToken = true }
+                else {
+                    // Wait briefly for CCCD subscriptions to settle before starting the handshake.
+                    Task { try? await Task.sleep(for: .milliseconds(500)); await authenticateAndStart() }
                 }
             }
-            status = hasMiotService ? "Đã xác minh FE95 · Đang đọc thông tin thiết bị" : "Đã dò xong dịch vụ BLE"
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         let data = characteristic.value ?? Data()
-        let bytes = data.map { String(format: "%02X", $0) }.joined(separator: " ")
-        let firmware = characteristic.uuid == CuktechMiot.firmwareUUID
-            ? String(data: data, encoding: .utf8)?.trimmingCharacters(in: .controlCharacters) : nil
+        let uuid = characteristic.uuid.uuidString.lowercased()
         Task { @MainActor in
             guard error == nil else { return }
-            if let firmware, !firmware.isEmpty {
-                firmwareVersion = firmware
-                status = "Đã nhận diện CUKTECH MiOT · Firmware \(firmware)"
+            if characteristic.uuid == CuktechMiot.firmwareUUID {
+                let firmware = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .controlCharacters)
+                if let firmware, !firmware.isEmpty { firmwareVersion = firmware }
             }
-            packetCount += 1
-            latestPacket = bytes.isEmpty ? "Gói rỗng" : bytes
+            if uuid == CuktechMiot.uuid("0019") { notify("auth_data", data: data) }
+            else if uuid == CuktechMiot.uuid("0010") { notify("auth_ctrl", data: data) }
+            else if uuid == CuktechMiot.uuid("001A") { notify("cmd_send", data: data) }
+            else if uuid == CuktechMiot.uuid("001B") {
+                if isAuthenticated { await processCommandNotification(data) }
+                else { notify("cmd_recv", data: data) }
+            }
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         Task { @MainActor in
-            if let error { status = "Lỗi Notify: \(error.localizedDescription)" }
+            if let error { status = "Không bật được Notify: \(error.localizedDescription)" }
         }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        Task { @MainActor in
+            if let error { status = "Lỗi gửi lệnh BLE: \(error.localizedDescription)" }
+        }
+    }
+}
+
+private extension Data {
+    init?(hexString: String) {
+        guard hexString.count.isMultiple(of: 2) else { return nil }
+        var result = Data()
+        var index = hexString.startIndex
+        while index < hexString.endIndex {
+            let next = hexString.index(index, offsetBy: 2)
+            guard let byte = UInt8(hexString[index..<next], radix: 16) else { return nil }
+            result.append(byte)
+            index = next
+        }
+        self = result
+    }
+}
+
+private extension UInt32 {
+    var littleEndianData: Data {
+        var value = littleEndian
+        return Swift.withUnsafeBytes(of: &value) { Data($0) }
     }
 }
