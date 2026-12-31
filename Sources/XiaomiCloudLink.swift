@@ -53,7 +53,7 @@ final class XiaomiCloudLink: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         do {
-            let url = baseURL.appendingPathComponent("api/xiaomi/qr/start")
+            let url = URL(string: "/api/xiaomi/qr/start", relativeTo: baseURL)!.absoluteURL
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -86,7 +86,7 @@ final class XiaomiCloudLink: ObservableObject {
         defer { isBusy = false }
         do {
             guard let url = URL(string: pollURL) else { throw XiaomiLinkError.invalidResponse }
-            var request = URLRequest(url: baseURL.appendingPathComponent("api/xiaomi/qr/poll"))
+            var request = URLRequest(url: URL(string: "/api/xiaomi/qr/poll", relativeTo: baseURL)!.absoluteURL)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: [
@@ -116,7 +116,7 @@ final class XiaomiCloudLink: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         do {
-            var request = URLRequest(url: baseURL.appendingPathComponent("api/xiaomi/devices"))
+            var request = URLRequest(url: URL(string: "/api/xiaomi/devices", relativeTo: baseURL)!.absoluteURL)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(DeviceRequest(session: session, region: region))
