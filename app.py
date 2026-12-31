@@ -6,6 +6,7 @@ import random
 import string
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from fastapi import FastAPI, HTTPException
@@ -34,6 +35,14 @@ def _agent() -> str:
 
 def _device_id() -> str:
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
+
+
+def _is_xiaomi_url(value: str, allowed_hosts: set[str]) -> bool:
+    try:
+        parsed = urlparse(value)
+        return parsed.scheme == "https" and parsed.hostname in allowed_hosts
+    except Exception:
+        return False
 
 
 def _json_response(response: requests.Response) -> dict:
@@ -181,8 +190,10 @@ def start_qr(_: QRStart):
         data = _json_response(response)
     except requests.RequestException:
         raise HTTPException(502, "Không thể kết nối dịch vụ đăng nhập Xiaomi.")
-    if not data.get("loginUrl") or not data.get("lp"):
-        raise HTTPException(502, "Xiaomi không tạo được phiên QR. Thử lại sau.")
+    if (not data.get("loginUrl") or not data.get("lp")
+            or not _is_xiaomi_url(data["loginUrl"], {"account.xiaomi.com"})
+            or not _is_xiaomi_url(data["lp"], {"account.xiaomi.com"})):
+        raise HTTPException(502, "Xiaomi không tạo được phiên QR hợp lệ. Thử lại sau.")
     cookies.update(response.cookies.get_dict())
     return {
         "login_url": data["loginUrl"],
@@ -195,6 +206,8 @@ def start_qr(_: QRStart):
 
 @app.post("/api/xiaomi/qr/poll")
 def poll_qr(payload: QRPoll):
+    if not _is_xiaomi_url(payload.poll_url, {"account.xiaomi.com"}):
+        raise HTTPException(400, "Địa chỉ kiểm tra đăng nhập Xiaomi không hợp lệ.")
     try:
         response = requests.get(payload.poll_url, headers={"User-Agent": payload.agent},
                                 cookies=payload.cookies, timeout=(4, 8))
@@ -212,9 +225,19 @@ def poll_qr(payload: QRPoll):
     location = data.get("location")
     if not user_id or not ssecurity or not location:
         return {"status": "pending", "cookies": updated_cookies}
+    if not _is_xiaomi_url(location, {"sts.api.io.mi.com", "account.xiaomi.com"}):
+        raise HTTPException(502, "Xiaomi trả về địa chỉ xác thực không hợp lệ.")
     try:
         location_response = requests.get(location, headers={"User-Agent": payload.agent},
-                                         cookies=updated_cookies, timeout=HTTP_TIMEOUT)
+                                         cookies=updated_cookies, timeout=HTTP_TIMEOUT,
+                                         allow_redirects=False)
+        if location_response.is_redirect:
+            redirect = location_response.headers.get("Location", "")
+            if not _is_xiaomi_url(redirect, {"sts.api.io.mi.com", "account.xiaomi.com"}):
+                raise HTTPException(502, "Địa chỉ chuyển hướng Xiaomi không hợp lệ.")
+            location_response = requests.get(redirect, headers={"User-Agent": payload.agent},
+                                             cookies=updated_cookies, timeout=HTTP_TIMEOUT,
+                                             allow_redirects=False)
         updated_cookies.update(location_response.cookies.get_dict())
         service_token = location_response.cookies.get("serviceToken") or updated_cookies.get("serviceToken")
     except requests.RequestException:
