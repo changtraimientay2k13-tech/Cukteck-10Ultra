@@ -166,6 +166,8 @@ struct DashboardView: View {
                 Text("Thiết bị đã lưu · App sẽ tự kết nối khi mở lại")
                     .font(.caption2).foregroundStyle(.green)
             }
+            Button("CẬP NHẬT TOKEN MIOT") { ble.requestTokenUpdate() }
+                .font(.caption2.bold()).foregroundStyle(.secondary)
             Button {
                 if ble.hasSavedDevice { ble.reconnectSaved() } else { ble.scan() }
             } label: {
