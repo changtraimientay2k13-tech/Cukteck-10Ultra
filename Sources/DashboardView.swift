@@ -43,11 +43,13 @@ private struct TimeoutOption: Identifiable {
 
 struct DashboardView: View {
     @EnvironmentObject private var ble: BLEManager
+    @StateObject private var xiaomi = XiaomiCloudClient()
     @State private var selectedScene: UInt8 = 1
     @State private var screenTimeout: UInt8 = 1
     @State private var showBluetooth = false
     @State private var timerPort: Int?
     @State private var tokenInput = ""
+    @State private var showXiaomiLogin = false
     @State private var showAlert = false
     @State private var alertText = ""
     @State private var wattHistory: [Int: [Double]] = [:]
@@ -798,6 +800,24 @@ struct DashboardView: View {
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.6), lineWidth: 1))
                 .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 24)
             }
+            Button {
+                showXiaomiLogin = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "qrcode")
+                    Text("Đăng nhập Xiaomi bằng mã QR để tự lấy mã token")
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Neon.cyan)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Neon.cyan.opacity(0.12)))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.5), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -854,6 +874,13 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(background.ignoresSafeArea())
+            .sheet(isPresented: $showXiaomiLogin) {
+                XiaomiLoginSheet(client: xiaomi) { token, _ in
+                    ble.saveToken(hex: token)
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
             .navigationTitle("Kết nối Bluetooth")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1367,6 +1394,88 @@ private struct PortTimerSheet: View {
             message = minutes == 0
                 ? "Không xoá được hẹn giờ trên củ sạc."
                 : "Không xác minh được hẹn giờ trên củ sạc."
+        }
+    }
+}
+
+
+// MARK: - Đăng nhập Xiaomi bằng mã QR
+
+private struct XiaomiLoginSheet: View {
+    @ObservedObject var client: XiaomiCloudClient
+    let onToken: (String, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                if let image = client.qrImage {
+                    Image(uiImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 180, height: 180)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06))
+                        ProgressView()
+                    }
+                    .frame(width: 196, height: 196)
+                }
+                Text(client.status)
+                    .font(.footnote)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                if let url = client.loginPageURL {
+                    Button("Mở trang đăng nhập Xiaomi") { openURL(url) }
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Neon.cyan)
+                }
+                if let error = client.errorText {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(Neon.amber)
+                        .multilineTextAlignment(.center)
+                    Button("Thử lại") { client.start() }
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Neon.cyan)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(LinearGradient(colors: [Neon.panelTop, Neon.background],
+                                       startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+            .navigationTitle("Đăng nhập Xiaomi")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") {
+                        client.cancel()
+                        dismiss()
+                    }
+                    .foregroundStyle(Neon.cyan)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            client.onToken = { token, name in
+                onToken(token, name)
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    dismiss()
+                }
+            }
+            client.start()
+        }
+        .onDisappear {
+            client.cancel()
+            client.onToken = nil
         }
     }
 }
