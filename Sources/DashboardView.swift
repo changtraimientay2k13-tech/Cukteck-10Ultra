@@ -253,7 +253,7 @@ struct DashboardView: View {
 
     private var powerSection: some View {
         ZStack {
-            GaugeRingsView(ratio: gaugeRatio)
+            GaugeRingsView(ratio: gaugeRatio, spinning: isGaugeSpinning)
             VStack(spacing: 0) {
                 Text("TỔNG CÔNG SUẤT")
                     .font(.system(size: 7.5, weight: .bold))
@@ -322,6 +322,12 @@ struct DashboardView: View {
     private var gaugeRatio: Double {
         guard ble.isAuthenticated else { return 0 }
         return min(max(ble.totalWatts / 140.0, 0), 1)
+    }
+
+    private var isGaugeSpinning: Bool {
+        guard ble.isAuthenticated else { return false }
+        if ble.totalWatts > 0.1 { return true }
+        return ble.portReadings.values.contains { $0.isActive && $0.currentAmps > 0.05 }
     }
 
     private var totalText: String {
@@ -994,16 +1000,25 @@ private func strokeNeon(_ context: inout GraphicsContext, path: Path, color: Col
 
 private struct GaugeRingsView: View {
     let ratio: Double
+    let spinning: Bool
 
     var body: some View {
-        Canvas { context, size in
-            self.draw(&context, size: size)
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !spinning)) { timeline in
+            Canvas { context, size in
+                self.draw(&context, size: size, time: timeline.date.timeIntervalSinceReferenceDate)
+            }
         }
     }
 
-    private func draw(_ context: inout GraphicsContext, size: CGSize) {
+    private func draw(_ context: inout GraphicsContext, size: CGSize, time: TimeInterval) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let radius = min(size.width, size.height) / 2
+        // Khi đang sạc, các vòng neon quay tròn, nhanh dần theo công suất.
+        let speed = 22.0 + min(max(ratio, 0), 1) * 95.0
+        let spin = spinning ? (time * speed).truncatingRemainder(dividingBy: 360) : 0
+        let spinMain = spin
+        let spinMiddle = -spin * 0.7
+        let spinOuter = spin * 0.4
 
         strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.86, from: 0, to: 360),
                    color: Neon.cyan.opacity(0.14), width: 1, glow: false)
@@ -1019,7 +1034,7 @@ private struct GaugeRingsView: View {
         ]
         for segment in outer {
             strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.93,
-                                               from: segment.0, to: segment.1),
+                                               from: segment.0 + spinOuter, to: segment.1 + spinOuter),
                        color: segment.2.opacity(0.85), width: 2.4, glow: true)
         }
 
@@ -1034,7 +1049,7 @@ private struct GaugeRingsView: View {
         ]
         for segment in middle {
             strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.82,
-                                               from: segment.0, to: segment.1),
+                                               from: segment.0 + spinMiddle, to: segment.1 + spinMiddle),
                        color: segment.2.opacity(0.9), width: 4.5, glow: true)
         }
 
@@ -1049,7 +1064,7 @@ private struct GaugeRingsView: View {
         ]
         for segment in main {
             strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.70,
-                                               from: segment.0, to: segment.1),
+                                               from: segment.0 + spinMain, to: segment.1 + spinMain),
                        color: segment.2, width: 8.5, glow: true)
         }
 

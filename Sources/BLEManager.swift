@@ -563,13 +563,15 @@ final class BLEManager: NSObject, ObservableObject {
             let plain = try keys.decrypt(Data(encryptedPayload.dropFirst(2)), counter: counter)
             packetCount += 1
             latestPacket = plain.map { String(format: "%02X", $0) }.joined(separator: " ")
-            guard plain.count >= 14, plain[1] == 0x20 else { return }
+            guard plain.count >= 13, plain[1] == 0x20 else { return }
             let opcode = plain[4]
             let siid = plain[6]
             let piid = UInt16(plain[7]) | (UInt16(plain[8]) << 8)
             let valueLength = Int(plain[11])
-            guard siid == 2, plain.count >= 13 + valueLength else { return }
-            let valueBytes = Data(plain[13..<(13 + valueLength)])
+            // Kết quả GET có byte type trước giá trị; khung push (opcode 0x04) thì không có.
+            // Giá trị luôn nằm ở cuối khung nên lấy đúng valueLength byte cuối là chắc chắn nhất.
+            guard siid == 2, valueLength > 0, plain.count >= 12 + valueLength else { return }
+            let valueBytes = Data(plain.suffix(valueLength))
             let value = valueBytes.enumerated().reduce(UInt32(0)) {
                 $0 | (UInt32($1.element) << ($1.offset * 8))
             }
