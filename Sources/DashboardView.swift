@@ -50,34 +50,76 @@ struct DashboardView: View {
 
     private var header: some View {
         HStack(spacing: 9) {
-            Button { showBluetooth = true } label: {
-                Image(systemName: "line.3.horizontal").font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9)).frame(width: 30, height: 38)
-            }.buttonStyle(.plain)
-            ZStack {
-                Circle().fill(Color.yellow.opacity(0.13)).frame(width: 38, height: 38)
-                Image(systemName: "bolt.fill").font(.system(size: 22, weight: .black))
-                    .foregroundStyle(LinearGradient(colors: [.yellow, cyan], startPoint: .top, endPoint: .bottom))
-                    .shadow(color: cyan.opacity(0.8), radius: 8)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("CUKTECH 10 ULTRA").font(.system(size: 15, weight: .black, design: .rounded))
-                    .tracking(0.35).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
-                Text("POWER CONTROL").font(.system(size: 8, weight: .bold)).tracking(2.8).foregroundStyle(cyan)
-            }
+            menuButton
+            brandMark
+            brandTitles
             Spacer(minLength: 2)
-            Button { showBluetooth = true } label: {
-                HStack(spacing: 5) {
-                    Circle().fill(ble.connectedName == nil ? Color.orange : Color.green).frame(width: 6, height: 6)
-                    Text(ble.connectedName.map { "Đã kết nối \\($0)" } ?? "Chưa kết nối")
-                        .font(.system(size: 9, weight: .bold)).lineLimit(1)
-                }
-                .foregroundStyle(ble.connectedName == nil ? .orange : .green)
-                .padding(.horizontal, 9).padding(.vertical, 8)
-                .background((ble.connectedName == nil ? Color.orange : Color.green).opacity(0.1), in: Capsule())
-                .overlay(Capsule().stroke((ble.connectedName == nil ? Color.orange : Color.green).opacity(0.35)))
-            }.buttonStyle(.plain)
+            connectionButton
         }
+    }
+
+    private var menuButton: some View {
+        Button { showBluetooth = true } label: {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: 30, height: 38)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var brandMark: some View {
+        ZStack {
+            Circle().fill(Color.yellow.opacity(0.13)).frame(width: 38, height: 38)
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 22, weight: .black))
+                .foregroundStyle(LinearGradient(colors: [.yellow, cyan], startPoint: .top, endPoint: .bottom))
+                .shadow(color: cyan.opacity(0.8), radius: 8)
+        }
+    }
+
+    private var brandTitles: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("CUKTECH 10 ULTRA")
+                .font(.system(size: 15, weight: .black, design: .rounded))
+                .tracking(0.35).foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Text("POWER CONTROL")
+                .font(.system(size: 8, weight: .bold))
+                .tracking(2.8).foregroundStyle(cyan)
+        }
+    }
+
+    private var connectionButton: some View {
+        Button { showBluetooth = true } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(ble.connectedName == nil ? Color.orange : Color.green)
+                    .frame(width: 6, height: 6)
+                connectionLabel
+            }
+            .foregroundStyle(ble.connectedName == nil ? .orange : .green)
+            .padding(.horizontal, 9).padding(.vertical, 8)
+            .background(connectionTint.opacity(0.1), in: Capsule())
+            .overlay(Capsule().stroke(connectionTint.opacity(0.35)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var connectionLabel: some View {
+        Group {
+            if let name = ble.connectedName {
+                Text("Đã kết nối \\(name)")
+            } else {
+                Text("Chưa kết nối")
+            }
+        }
+        .font(.system(size: 9, weight: .bold))
+        .lineLimit(1)
+    }
+
+    private var connectionTint: Color {
+        ble.connectedName == nil ? .orange : .green
     }
 
     private var gauge: some View {
