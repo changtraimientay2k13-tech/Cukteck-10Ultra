@@ -54,6 +54,7 @@ final class BLEManager: NSObject, ObservableObject {
     private var lastDeviceCounterLow: UInt16 = 0
     private var miotSequence: UInt8 = 1
     private var commandInFlight = false
+    private var isReceivingCommandFragments = false
     private var propertyWaiters: [UInt16: CheckedContinuation<UInt32?, Never>] = [:]
     private var pendingPropertyValues: [UInt16: UInt32] = [:]
 
@@ -470,10 +471,12 @@ final class BLEManager: NSObject, ObservableObject {
         } else if packet[2] == 0x00, packet.count >= 6 {
             let frameCount = min(Int(packet[4]) | (Int(packet[5]) << 8), 100)
             try? write("001B", Data([0x00, 0x00, 0x01, 0x01]))
+            isReceivingCommandFragments = true
             for _ in 0..<frameCount {
                 guard let fragment = await waitNotification("cmd_recv", timeout: 3), fragment.count >= 2 else { break }
                 encryptedPayload.append(contentsOf: fragment.dropFirst(2))
             }
+            isReceivingCommandFragments = false
             try? write("001B", Data([0x00, 0x00, 0x01, 0x00]))
         } else {
             return
@@ -684,7 +687,7 @@ extension BLEManager: CBPeripheralDelegate {
             else if uuid == CuktechMiot.uuid("0010") { notify("auth_ctrl", data: data) }
             else if uuid == CuktechMiot.uuid("001A") { notify("cmd_send", data: data) }
             else if uuid == CuktechMiot.uuid("001B") {
-                if isAuthenticated { await processCommandNotification(data) }
+                if isAuthenticated && !isReceivingCommandFragments { await processCommandNotification(data) }
                 else { notify("cmd_recv", data: data) }
             }
         }
