@@ -50,7 +50,6 @@ struct DashboardView: View {
     @State private var screenTimeout: UInt8 = 1
     @State private var showBluetooth = false
     @State private var timerPort: Int?
-    @State private var tokenInput = ""
     @State private var showAlert = false
     @State private var alertText = ""
     @State private var wattHistory: [Int: [Double]] = [:]
