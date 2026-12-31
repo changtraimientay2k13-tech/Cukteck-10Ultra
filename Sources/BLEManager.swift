@@ -54,7 +54,7 @@ final class BLEManager: NSObject, ObservableObject {
     private var userRequestedDisconnect = false
     private var isAutomaticReconnect = false
     private var notificationBuffers: [String: [Data]] = [:]
-    private var notificationWaiters: [String: CheckedContinuation<Data?, Never>] = [:]
+    private var notificationWaiters: [String: (token: UUID, continuation: CheckedContinuation<Data?, Never>)] = [:]
     private var sessionKeys: CuktechSessionKeys?
     private var sendCounter: UInt32 = 0
     private var deviceCounterHigh: UInt32 = 0
@@ -193,6 +193,8 @@ final class BLEManager: NSObject, ObservableObject {
         pendingPropertyValues.removeAll()
         for (_, waiter) in propertyWaiters { waiter.continuation.resume(returning: nil) }
         propertyWaiters.removeAll()
+        for (_, waiter) in notificationWaiters { waiter.continuation.resume(returning: nil) }
+        notificationWaiters.removeAll()
         protocolStatus = "Đang chờ xác thực"
     }
 
@@ -231,7 +233,7 @@ final class BLEManager: NSObject, ObservableObject {
 
     private func notify(_ name: String, data: Data) {
         if let waiter = notificationWaiters.removeValue(forKey: name) {
-            waiter.resume(returning: data)
+            waiter.continuation.resume(returning: data)
         } else {
             var queue = notificationBuffers[name, default: []]
             if queue.count >= 100 { queue.removeFirst() }
@@ -247,11 +249,15 @@ final class BLEManager: NSObject, ObservableObject {
             return first
         }
         return await withCheckedContinuation { continuation in
-            notificationWaiters[name] = continuation
+            let token = UUID()
+            notificationWaiters[name] = (token, continuation)
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
-                guard let self, let pending = self.notificationWaiters.removeValue(forKey: name) else { return }
-                pending.resume(returning: nil)
+                guard let self,
+                      let pending = self.notificationWaiters[name],
+                      pending.token == token else { return }
+                self.notificationWaiters.removeValue(forKey: name)
+                pending.continuation.resume(returning: nil)
             }
         }
     }
@@ -432,6 +438,7 @@ final class BLEManager: NSObject, ObservableObject {
         let sequence = miotSequence
         miotSequence &+= 1
         let frame = buildMiotFrame(sequence: sequence, piid: piid, value: nil)
+        notificationBuffers["cmd_send"] = []
         do {
             let counter = sendCounter
             let encrypted = try keys.encrypt(frame, counter: counter)
@@ -468,6 +475,7 @@ final class BLEManager: NSObject, ObservableObject {
         let frame = buildMiotFrame(sequence: sequence, piid: piid, value: value,
                                    typeOverride: typeOverride, lengthOverride: lengthOverride)
         pendingPropertyValues.removeValue(forKey: piid)
+        notificationBuffers["cmd_send"] = []
         do {
             let counter = sendCounter
             let encrypted = try keys.encrypt(frame, counter: counter)
@@ -602,10 +610,18 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     func setPort(_ port: Int, enabled: Bool) async -> Bool {
-        guard (1...4).contains(port), let current = await getProperty(16) else {
+        guard (1...4).contains(port) else { return false }
+        var baseline: UInt32?
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(350)) }
+            pendingPropertyValues.removeValue(forKey: 16)
+            if let value = await getProperty(16) {
+                baseline = value
+                break
+            }
             status = "Không đọc được trạng thái các cổng · Đã hủy lệnh để bảo vệ cổng khác"
-            return false
         }
+        guard let current = baseline else { return false }
         let bit = UInt32(1 << (port - 1))
         let updated = enabled ? (current | bit) : (current & ~bit)
         guard await setProperty(16, value: updated),
