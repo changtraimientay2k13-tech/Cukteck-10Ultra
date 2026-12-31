@@ -187,6 +187,7 @@ final class BLEManager: NSObject, ObservableObject {
         usbALowCurrent = nil
         portCountdowns.removeAll()
         portProtocols.removeAll()
+        discovered.removeAll()
         characteristics.removeAll()
         notificationBuffers.removeAll()
         pendingPropertyValues.removeAll()
@@ -702,7 +703,7 @@ extension BLEManager: CBCentralManagerDelegate {
             connectedName = peripheral.name ?? "CUKTECH 10 Ultra"
             status = isAutomaticReconnect ? "Đã tự kết nối · Đang xác minh…" : "Đã kết nối · Đang xác minh…"
             isAutomaticReconnect = false
-            peripheral.discoverServices([CuktechMiot.serviceUUID])
+            peripheral.discoverServices(nil)
         }
     }
 
@@ -744,39 +745,46 @@ extension BLEManager: CBPeripheralDelegate {
             let services = peripheral.services ?? []
             hasMiotService = services.contains { $0.uuid == CuktechMiot.serviceUUID }
             isCuktechDevice = hasMiotService
-            guard let miotService = services.first(where: { $0.uuid == CuktechMiot.serviceUUID }) else {
-                status = "Không thấy dịch vụ FE95 · Có thể không phải CUKTECH 10 Ultra"
-                return
+            status = hasMiotService
+                ? "Đã nhận diện dịch vụ Xiaomi MiOT FE95"
+                : "Đã kết nối · Không thấy dịch vụ FE95, đang đọc các đặc trưng…"
+            for service in services {
+                peripheral.discoverCharacteristics(nil, for: service)
             }
-            status = "Đã nhận diện dịch vụ Xiaomi MiOT FE95"
-            peripheral.discoverCharacteristics(nil, for: miotService)
-            scheduleCharacteristicRetry(peripheral: peripheral, service: miotService)
+            scheduleCharacteristicRetry(peripheral: peripheral)
         }
     }
 
-    private func scheduleCharacteristicRetry(peripheral: CBPeripheral, service: CBService) {
+    private func scheduleCharacteristicRetry(peripheral: CBPeripheral) {
         characteristicRetryTask?.cancel()
         characteristicRetryTask = Task { [weak self] in
-            for _ in 0..<4 {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            for _ in 0..<5 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                if self.characteristic("001B") != nil && self.characteristic("0019") != nil { return }
+                if self.hasMiotChannels { return }
                 guard self.connectedPeripheral === peripheral else { return }
-                if self.status == "Đã nhận diện dịch vụ Xiaomi MiOT FE95"
-                    || self.status == "Đang đọc lại đặc trưng MiOT…" {
+                if self.status.hasPrefix("Đã nhận diện dịch vụ Xiaomi MiOT FE95")
+                    || self.status.hasPrefix("Đã kết nối · Không thấy dịch vụ FE95")
+                    || self.status.hasPrefix("Đang đọc lại đặc trưng MiOT") {
                     self.status = "Đang đọc lại đặc trưng MiOT…"
                 }
-                peripheral.discoverCharacteristics(nil, for: service)
+                for service in peripheral.services ?? [] {
+                    peripheral.discoverCharacteristics(nil, for: service)
+                }
             }
             guard let self, !Task.isCancelled else { return }
-            guard self.characteristic("001B") == nil || self.characteristic("0019") == nil else { return }
+            guard !self.hasMiotChannels else { return }
             guard self.connectedPeripheral === peripheral else { return }
-            // Thiết bị có dịch vụ FE95 nhưng không có kênh MiOT của củ sạc: có thể đã chọn nhầm thiết bị.
-            self.pendingStatusAfterDisconnect = "Thiết bị này không có kênh MiOT của củ sạc · Có thể đã chọn nhầm. Hãy bấm QUÉT THIẾT BỊ rồi chọn CUKTECH 10 Ultra."
+            // Thiết bị không có kênh MiOT của củ sạc: có thể đã chọn nhầm thiết bị.
+            self.pendingStatusAfterDisconnect = "Thiết bị này không có kênh MiOT của củ sạc (chỉ thấy \(self.discovered.count) đặc trưng). Hãy xem Chi tiết Bluetooth bên dưới rồi chọn lại CUKTECH 10 Ultra."
             self.forgetSavedDevice()
             self.userRequestedDisconnect = true
             if let connected = self.connectedPeripheral { self.central.cancelPeripheralConnection(connected) }
         }
+    }
+
+    private var hasMiotChannels: Bool {
+        characteristic("0019") != nil && characteristic("001A") != nil && characteristic("001B") != nil
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {

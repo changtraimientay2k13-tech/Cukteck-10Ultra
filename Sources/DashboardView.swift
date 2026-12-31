@@ -769,6 +769,36 @@ struct DashboardView: View {
 
     // MARK: Kết nối Bluetooth
 
+    private var bluetoothDiagnostics: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Chi tiết Bluetooth")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white.opacity(0.75))
+            Text("Firmware: \(ble.firmwareVersion)")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.65))
+            ForEach(ble.discovered) { item in
+                Text("\(shortUUID(item.service)) · \(shortUUID(item.id)) · \(item.properties)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.15), lineWidth: 1))
+    }
+
+    private func shortUUID(_ value: String) -> String {
+        let first = value.split(separator: "-").first.map(String.init) ?? value
+        if first.count == 8 && first.lowercased().hasPrefix("0000") {
+            return String(first.dropFirst(4))
+        }
+        return first
+    }
+
     private var tokenPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Nhập mã token MiOT")
@@ -900,6 +930,9 @@ struct DashboardView: View {
                             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.3), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                    }
+                    if !ble.discovered.isEmpty || ble.firmwareVersion != "Chưa đọc" {
+                        bluetoothDiagnostics
                     }
                     if !ble.isAuthenticated {
                         Text("Dữ liệu công suất và điều khiển nâng cao cần xác thực MiOT bằng token thiết bị hợp lệ.")
