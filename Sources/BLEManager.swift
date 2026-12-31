@@ -27,7 +27,7 @@ final class BLEManager: NSObject, ObservableObject {
     @Published var isCuktechDevice = false
     @Published var firmwareVersion = "Chưa đọc"
     @Published var hasMiotService = false
-    @Published private(set) var hasSavedDevice = UserDefaults.standard.string(forKey: Self.savedPeripheralKey) != nil
+    @Published private(set) var hasSavedDevice = UserDefaults.standard.string(forKey: BLEManager.savedPeripheralKey) != nil
     @Published var isAuthenticated = false
     @Published var needsToken = false
     @Published var portReadings: [Int: CuktechPortReading] = [:]
