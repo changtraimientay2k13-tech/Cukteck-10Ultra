@@ -112,7 +112,7 @@ final class XiaomiCloudLink: ObservableObject {
     }
 
     func fetchDevices(region: String) async {
-        guard !isBusy, let session else { return }
+        guard let session else { return }
         isBusy = true
         defer { isBusy = false }
         do {
