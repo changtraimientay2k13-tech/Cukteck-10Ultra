@@ -95,6 +95,8 @@ struct DashboardView: View {
             Text(ble.status).font(.subheadline)
             if let name = ble.connectedName {
                 Text("Thiết bị: \(name)").font(.caption).foregroundStyle(.green)
+                Button("NGẮT KẾT NỐI", action: ble.disconnect)
+                    .font(.caption.bold()).foregroundStyle(.orange)
             }
             Button(action: ble.scan) {
                 Label(ble.isScanning ? "ĐANG QUÉT…" : "QUÉT THIẾT BỊ",
@@ -102,6 +104,21 @@ struct DashboardView: View {
                     .frame(maxWidth: .infinity).padding(12)
                     .background(cyan.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
             }.disabled(ble.isScanning)
+            if !ble.discovered.isEmpty {
+                Divider().overlay(.cyan.opacity(0.3))
+                Text("DỊCH VỤ / ĐẶC TÍNH BLE").font(.caption.bold()).foregroundStyle(cyan)
+                ForEach(ble.discovered) { item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.id).font(.system(.caption2, design: .monospaced))
+                        Text("Service: \(item.service) · \(item.properties)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Text("GÓI BLE THÔ · \(ble.packetCount) lần cập nhật")
+                    .font(.caption.bold()).foregroundStyle(cyan)
+                Text(ble.latestPacket).font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled).foregroundStyle(.white)
+            }
             ForEach(ble.devices) { device in
                 Button { ble.connect(device.id) } label: {
                     HStack {
