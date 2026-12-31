@@ -116,9 +116,7 @@ final class BLEManager: NSObject, ObservableObject {
         reconnectTask?.cancel()
         central.stopScan()
         isScanning = false
-        // Explicit disconnect also clears the remembered device, so it will not reconnect unexpectedly.
-        UserDefaults.standard.removeObject(forKey: Self.savedPeripheralKey)
-        hasSavedDevice = false
+        // Keep the remembered identifier: the next app launch can reconnect automatically.
         if let peripheral = connectedPeripheral {
             central.cancelPeripheralConnection(peripheral)
         } else {
