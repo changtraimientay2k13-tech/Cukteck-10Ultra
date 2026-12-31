@@ -1,26 +1,100 @@
 import SwiftUI
 
+// MARK: - Bảng màu neon
+
+private enum Neon {
+    static let background = Color(red: 0.010, green: 0.020, blue: 0.045)
+    static let panelTop = Color(red: 0.030, green: 0.075, blue: 0.120)
+    static let panelBottom = Color(red: 0.012, green: 0.030, blue: 0.055)
+    static let cyan = Color(red: 0.20, green: 0.90, blue: 1.00)
+    static let green = Color(red: 0.24, green: 0.98, blue: 0.50)
+    static let amber = Color(red: 1.00, green: 0.66, blue: 0.16)
+    static let magenta = Color(red: 0.98, green: 0.30, blue: 0.98)
+    static let ink = Color(red: 0.02, green: 0.10, blue: 0.14)
+}
+
+private func portTint(_ port: Int) -> Color {
+    switch port {
+    case 1: return Neon.green
+    case 2: return Neon.cyan
+    case 3: return Neon.amber
+    default: return Neon.magenta
+    }
+}
+
+private func portLabel(_ port: Int) -> String {
+    port == 4 ? "A" : "C\(port)"
+}
+
+private struct ChargeMode: Identifiable {
+    let id: UInt8
+    let title: String
+    let subtitle: String
+    let symbol: String
+    let tint: Color
+}
+
+private struct TimeoutOption: Identifiable {
+    let id: UInt8
+    let label: String
+}
+
+// MARK: - Màn hình chính
+
 struct DashboardView: View {
     @EnvironmentObject private var ble: BLEManager
-    @State private var selectedMode = "AI AUTO"
-    @State private var timeout = "5 phút"
+    @State private var selectedScene: UInt8 = 1
+    @State private var screenTimeout: UInt8 = 1
     @State private var showBluetooth = false
+    @State private var timerPort: Int?
+    @State private var tokenInput = ""
     @State private var showAlert = false
     @State private var alertText = ""
+    @State private var wattHistory: [Int: [Double]] = [:]
 
-    private let cyan = Color(red: 0.08, green: 0.94, blue: 0.92)
-    private let bg = Color(red: 0.012, green: 0.035, blue: 0.052)
-    private let modes: [(String, UInt8)] = [("AI AUTO",1),("APPLE FOCUS",2),("MAX PORT (ĐƠN)",3),("BALANCED (ĐÔI)",4)]
+    private let modes: [ChargeMode] = [
+        ChargeMode(id: 1, title: "AI AUTO", subtitle: "Tự động chia dòng", symbol: "memorychip", tint: Neon.green),
+        ChargeMode(id: 2, title: "APPLE FOCUS", subtitle: "Ưu tiên Apple (iPhone, iPad, Mac)", symbol: "apple.logo", tint: Neon.cyan),
+        ChargeMode(id: 3, title: "MAX PORT (ĐƠN)", subtitle: "Dồn 140W cho 1 cổng", symbol: "bolt.horizontal.fill", tint: Neon.amber),
+        ChargeMode(id: 4, title: "BALANCED (ĐÔI)", subtitle: "Cân bằng đa thiết bị", symbol: "scalemass.fill", tint: Neon.magenta)
+    ]
+    private let timeouts: [TimeoutOption] = [
+        TimeoutOption(id: 5, label: "1 phút"),
+        TimeoutOption(id: 1, label: "5 phút"),
+        TimeoutOption(id: 2, label: "10 phút"),
+        TimeoutOption(id: 3, label: "30 phút"),
+        TimeoutOption(id: 4, label: "Luôn bật")
+    ]
+
+    // Khung thiết kế cố định, thu phóng vừa màn hình iPhone, không cần cuộn.
+    private let designWidth: CGFloat = 393
+    private let designHeight: CGFloat = 760
+    private let routeHeight: CGFloat = 24
+    private let cardHeight: CGFloat = 104
+    private let rowSpacing: CGFloat = 8
+    private let columnSpacing: CGFloat = 58
 
     var body: some View {
-        ScrollView(.vertical) {
-            dashboardContent
-                .padding(.horizontal, 13)
-                .padding(.top, 7)
-                .padding(.bottom, 22)
+        GeometryReader { geometry in
+            let scale = min(geometry.size.width / designWidth, geometry.size.height / designHeight)
+            ZStack {
+                canvas
+                    .frame(width: designWidth, height: designHeight)
+                    .scaleEffect(scale)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+            .sheet(item: timerBinding) { target in
+                PortTimerSheet(port: target.id, tint: portTint(target.id),
+                               current: Int(ble.portCountdowns[target.id] ?? 0),
+                               live: ble.isAuthenticated,
+                               apply: { minutes in
+                                   await ble.setPortCountdown(target.id, minutes: minutes)
+                               })
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
         }
-        .scrollIndicators(.visible)
-        .background(bg.ignoresSafeArea())
+        .background(background.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showBluetooth) {
             bluetoothSheet
@@ -32,309 +106,1267 @@ struct DashboardView: View {
         } message: {
             Text(alertText)
         }
+        .onChange(of: ble.selectedScene) { value in
+            if let value { selectedScene = value }
+        }
+        .onChange(of: ble.screenTimeout) { value in
+            if let value { screenTimeout = value }
+        }
+        .onChange(of: ble.portReadings) { readings in
+            updateHistory(readings)
+        }
     }
 
-    private var dashboardContent: some View {
-        VStack(spacing: 11) {
-            header
-                .frame(minHeight: 46)
-            gauge
-                .frame(height: 190)
-            ports
-                .frame(height: 206)
-            modePanel
-            chargerPanel
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
+    private var timerBinding: Binding<TimerTarget?> {
+        Binding(get: { timerPort.map { TimerTarget(id: $0) } },
+                set: { timerPort = $0?.id })
     }
+
+    private var canvas: some View {
+        VStack(spacing: 0) {
+            header
+                .frame(height: 38)
+            Spacer(minLength: 2)
+            powerSection
+                .frame(height: 192)
+            Spacer(minLength: 2)
+            portsSection
+            Spacer(minLength: 4)
+            modesPanel
+            Spacer(minLength: 4)
+            screenPanel
+            Spacer(minLength: 3)
+            footer
+                .frame(height: 14)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 4)
+        .frame(width: designWidth, height: designHeight, alignment: .top)
+    }
+
+    // MARK: Nền
+
+    private var background: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.022, green: 0.055, blue: 0.105), Neon.background,
+                                    Color(red: 0.008, green: 0.018, blue: 0.040)],
+                           startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [Neon.cyan.opacity(0.12), .clear], center: .top,
+                           startRadius: 16, endRadius: 340)
+        }
+    }
+
+    // MARK: Thanh tiêu đề
 
     private var header: some View {
-        DashboardHeaderView(
-            connectedName: ble.connectedName,
-            accent: cyan,
-            onBluetoothTap: { showBluetooth = true }
-        )
-    }
+        HStack(spacing: 8) {
+            Button { showBluetooth = true } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(Neon.cyan)
+                    .shadow(color: Neon.cyan.opacity(0.85), radius: 5)
+                    .frame(width: 26, height: 34)
+            }
+            .buttonStyle(.plain)
 
-    private var gauge: some View {
-        VStack(spacing: 5) {
-            ZStack {
-                Circle().stroke(cyan.opacity(0.12), lineWidth: 13)
-                Circle().trim(from: 0, to: ble.isAuthenticated ? min(max(ble.totalWatts / 120, 0.02), 1) : 0.72)
-                    .stroke(AngularGradient(colors: [.cyan, .green, .yellow, .orange, .purple, .cyan], center: .center),
-                            style: StrokeStyle(lineWidth: 13, lineCap: .round))
-                    .rotationEffect(.degrees(-90)).shadow(color: cyan.opacity(0.55), radius: 8)
-                Circle().stroke(.white.opacity(0.05), lineWidth: 1).padding(18)
-                VStack(spacing: 5) {
-                    Text("TỔNG CÔNG SUẤT").font(.system(size: 9, weight: .bold)).tracking(1.7).foregroundStyle(.white.opacity(0.6))
-                    Text(ble.isAuthenticated ? String(format: "%.1f", ble.totalWatts) : "—")
-                        .font(.system(size: 43, weight: .black, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(cyan).shadow(color: cyan.opacity(0.55), radius: 10)
-                    Text("W").font(.system(size: 13, weight: .heavy)).tracking(2).foregroundStyle(.white.opacity(0.75))
-                    Text(ble.isAuthenticated ? "DỮ LIỆU TRỰC TIẾP TỪ CUKTECH" : "CHỜ KẾT NỐI DỮ LIỆU MIOT")
-                        .font(.system(size: 7, weight: .bold)).tracking(1.1)
-                        .foregroundStyle(ble.isAuthenticated ? .green : .orange)
-                }
-            }.frame(width: 146, height: 146)
-            Text(ble.isAuthenticated ? "Bluetooth LE  •  AES-CCM  •  LIVE" : "Bluetooth LE  •  Chưa xác thực dữ liệu")
-                .font(.system(size: 8, weight: .medium)).foregroundStyle(.white.opacity(0.45))
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(panel)
-    }
+            logoBadge
 
-    private var ports: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-            portCard(1, "C1", cyan)
-            portCard(2, "C2", Color(red: 0.2, green: 0.7, blue: 1))
-            portCard(3, "C3", .purple)
-            portCard(4, "A", .orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("CUKTECH 10 ULTRA")
+                    .font(.system(size: 13.5, weight: .black, design: .rounded))
+                    .tracking(0.3)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text("POWER CONTROL")
+                    .font(.system(size: 7, weight: .semibold))
+                    .tracking(2.4)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 2)
+
+            connectionBadge
         }
     }
 
-    private func portCard(_ port: Int, _ title: String, _ tint: Color) -> some View {
-        let reading = ble.portReadings[port]
-        let enabled = (ble.portMask.map { ($0 & UInt32(1 << (port - 1))) != 0 }) ?? false
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text("PORT \(title)").font(.system(size: 10, weight: .black, design: .rounded)).tracking(1).foregroundStyle(tint)
-                Spacer()
-                Circle().fill(enabled ? .green : .gray.opacity(0.7)).frame(width: 6, height: 6)
-                Text(enabled ? "ON" : "STANDBY").font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(enabled ? .green : .white.opacity(0.4))
-            }
-            Text(reading.map { String(format: "%.1f W", $0.watts) } ?? "— W")
-                .font(.system(size: 23, weight: .black, design: .rounded)).monospacedDigit()
-                .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
-            Text(reading.map { String(format: "%.1f V  •  %.2f A", $0.voltageVolts, $0.currentAmps) } ?? "Chưa có dữ liệu")
-                .font(.system(size: 8, weight: .medium)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
-            Button {
-                Task {
-                    if !(await ble.setPort(port, enabled: !enabled)) {
-                        alertText = "Không xác minh được lệnh cho cổng \(title)."
-                        showAlert = true
+    private var logoBadge: some View {
+        ZStack {
+            Circle()
+                .fill(RadialGradient(colors: [Neon.cyan.opacity(0.28), Color.black.opacity(0.9)],
+                                     center: .center, startRadius: 2, endRadius: 19))
+            Circle()
+                .stroke(AngularGradient(colors: [Neon.cyan, .white.opacity(0.9), Neon.green, Neon.cyan],
+                                        center: .center), lineWidth: 1.5)
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 16, weight: .black))
+                .foregroundStyle(LinearGradient(colors: [Color(red: 1.0, green: 0.95, blue: 0.45), Neon.cyan],
+                                                startPoint: .top, endPoint: .bottom))
+                .shadow(color: Neon.cyan.opacity(0.9), radius: 5)
+        }
+        .frame(width: 30, height: 30)
+    }
+
+    private var connectionBadge: some View {
+        let connected = ble.connectedName != nil
+        let tint = connected ? Neon.green : Neon.amber
+        return Button { showBluetooth = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "bluetooth")
+                    .font(.system(size: 11, weight: .bold))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(connected ? "Đã kết nối" : "Chưa kết nối")
+                        .font(.system(size: 9, weight: .bold))
+                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        Text(ble.connectedName ?? "AD1204U")
+                            .font(.system(size: 7, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 4.5, height: 4.5)
+                            .shadow(color: tint, radius: 3)
                     }
                 }
-            } label: {
-                Text(enabled ? "TẮT CỔNG" : "BẬT CỔNG").font(.system(size: 8, weight: .black)).tracking(0.7)
-                    .foregroundStyle(ble.isAuthenticated ? tint : .white.opacity(0.35))
-                    .frame(maxWidth: .infinity).padding(.vertical, 5)
-                    .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(tint.opacity(0.28)))
-            }.buttonStyle(.plain).disabled(!ble.isAuthenticated || ble.portMask == nil)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(LinearGradient(colors: [tint.opacity(0.20), tint.opacity(0.05)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            )
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.75), lineWidth: 1))
+            .shadow(color: tint.opacity(0.30), radius: 7)
+            .frame(maxWidth: 112, alignment: .trailing)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(LinearGradient(colors: [tint.opacity(0.1), .white.opacity(0.018)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(0.42), lineWidth: 1))
-        .shadow(color: tint.opacity(0.08), radius: 7)
+        .buttonStyle(.plain)
     }
 
-    private var modePanel: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                sectionTitle("CHẾ ĐỘ SẠC")
-                Spacer()
-                Text(ble.isAuthenticated ? "ĐIỀU KHIỂN MIOT" : "CHỜ KẾT NỐI")
-                    .font(.system(size: 7, weight: .bold)).foregroundStyle(ble.isAuthenticated ? .green : .orange)
+    // MARK: Đồng hồ công suất
+
+    private var powerSection: some View {
+        ZStack {
+            GaugeRingsView(ratio: gaugeRatio)
+            VStack(spacing: 0) {
+                Text("TỔNG CÔNG SUẤT")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .tracking(1.7)
+                    .foregroundStyle(.white.opacity(0.78))
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(totalText)
+                        .font(.system(size: 38, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Neon.cyan)
+                        .shadow(color: Neon.cyan.opacity(0.75), radius: 10)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("W")
+                        .font(.system(size: 17, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Neon.cyan.opacity(0.95))
+                        .shadow(color: Neon.cyan.opacity(0.6), radius: 7)
+                }
+                LiveWaveform(active: ble.isAuthenticated && ble.totalWatts > 0.1, tint: Neon.cyan)
+                    .frame(width: 100, height: 24)
+                    .padding(.top, -4)
+                Text("Điện áp trung bình")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .padding(.top, 1)
+                HStack(spacing: 5) {
+                    Text(voltageText)
+                        .foregroundStyle(Neon.cyan)
+                    Text("•")
+                        .foregroundStyle(.white.opacity(0.5))
+                    Text(currentText)
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .monospacedDigit()
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)], spacing: 6) {
-                ForEach(Array(modes.enumerated()), id: \.offset) { _, mode in
-                    Button {
-                        Task {
-                            if await ble.setScene(mode.1) { selectedMode = mode.0 }
-                            else { alertText = "Không xác minh được chế độ trên củ sạc."; showAlert = true }
-                        }
-                    } label: {
-                        Text(mode.0).font(.system(size: 8, weight: .black)).tracking(0.35).lineLimit(1).minimumScaleFactor(0.75)
-                            .foregroundStyle(selectedMode == mode.0 ? Color.black : .white.opacity(0.85))
-                            .frame(maxWidth: .infinity, minHeight: 29)
-                            .background(selectedMode == mode.0 ? cyan : .white.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(cyan.opacity(0.42)))
-                    }.buttonStyle(.plain).disabled(!ble.isAuthenticated)
+            .frame(maxWidth: 120)
+        }
+        .frame(maxWidth: .infinity)
+        .overlay {
+            GeometryReader { geometry in
+                ZStack {
+                    flare()
+                        .frame(width: 48, height: 2.5)
+                        .position(x: 24, y: geometry.size.height * 0.42)
+                    flare()
+                        .frame(width: 48, height: 2.5)
+                        .position(x: geometry.size.width - 24, y: geometry.size.height * 0.42)
                 }
             }
-        }.padding(10).background(panel)
+            .allowsHitTesting(false)
+        }
     }
 
-    private var chargerPanel: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack { sectionTitle("MÀN HÌNH CỦ SẠC"); Spacer(); Image(systemName: "display").foregroundStyle(cyan) }
-            HStack {
-                Text("TỰ TẮT MÀN HÌNH").font(.system(size: 8, weight: .bold)).foregroundStyle(.white.opacity(0.65))
-                Spacer()
-                Picker("Tự tắt màn hình", selection: $timeout) {
-                    ForEach(["1 phút","5 phút","10 phút","30 phút","Luôn bật"], id: \.self) { Text($0).tag($0) }
-                }.labelsHidden().pickerStyle(.menu).tint(cyan).font(.system(size: 9, weight: .bold)).disabled(!ble.isAuthenticated)
+    private func flare() -> some View {
+        Capsule()
+            .fill(LinearGradient(colors: [.clear, Neon.cyan.opacity(0.9), .clear],
+                                 startPoint: .leading, endPoint: .trailing))
+            .shadow(color: Neon.cyan.opacity(0.8), radius: 5)
+    }
+
+    private var activeReadings: [CuktechPortReading] {
+        ble.portReadings.values.filter { $0.isActive }
+    }
+
+    private var gaugeRatio: Double {
+        guard ble.isAuthenticated else { return 0 }
+        return min(max(ble.totalWatts / 140.0, 0), 1)
+    }
+
+    private var totalText: String {
+        ble.isAuthenticated ? String(format: "%.1f", ble.totalWatts) : "—"
+    }
+
+    private var voltageText: String {
+        guard ble.isAuthenticated, !activeReadings.isEmpty else { return "— V" }
+        let average = activeReadings.reduce(0) { $0 + $1.voltageVolts } / Double(activeReadings.count)
+        return String(format: "%.1f V", average)
+    }
+
+    private var currentText: String {
+        guard ble.isAuthenticated, !activeReadings.isEmpty else { return "— A" }
+        let average = activeReadings.reduce(0) { $0 + $1.currentAmps } / Double(activeReadings.count)
+        return String(format: "%.2f A", average)
+    }
+
+    // MARK: Bốn cổng
+
+    private var portsSection: some View {
+        ZStack(alignment: .top) {
+            PortRoutingCanvas(routeHeight: routeHeight, cardHeight: cardHeight, rowSpacing: rowSpacing)
+                .frame(height: routeHeight + cardHeight * 2 + rowSpacing)
+                .allowsHitTesting(false)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: columnSpacing),
+                                GridItem(.flexible(), spacing: columnSpacing)],
+                      spacing: rowSpacing) {
+                ForEach(1...4, id: \.self) { port in
+                    portCard(port)
+                }
             }
-            Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
-            HStack {
-                Image(systemName: "thermometer.medium").foregroundStyle(.orange)
-                Text("NHIỆT ĐỘ").foregroundStyle(.white.opacity(0.7))
-                Spacer()
-                Text("Chưa có dữ liệu").foregroundStyle(.white.opacity(0.4))
-            }.font(.system(size: 8, weight: .semibold))
-            HStack {
-                Image(systemName: "wave.3.right").foregroundStyle(cyan)
-                Text("TRẠNG THÁI THIẾT BỊ").foregroundStyle(.white.opacity(0.7))
-                Spacer()
-                Text(ble.isAuthenticated ? "ĐANG HOẠT ĐỘNG" : "CHƯA KẾT NỐI")
-                    .foregroundStyle(ble.isAuthenticated ? .green : .orange)
-            }.font(.system(size: 8, weight: .bold))
-            Spacer(minLength: 0)
-            HStack {
-                Text("CUKTECH OS HUB  •  VERSION 1.0.0")
-                Spacer()
-                Text(ble.isAuthenticated ? "ONLINE" : "OFFLINE").foregroundStyle(ble.isAuthenticated ? .green : .orange)
-            }.font(.system(size: 7, weight: .bold)).tracking(0.35).foregroundStyle(.white.opacity(0.38))
+            .padding(.top, routeHeight)
         }
-        .padding(10).background(panel)
-        .onChange(of: timeout) { value in
-            let map: [String: UInt8] = ["5 phút":1,"10 phút":2,"30 phút":3,"Luôn bật":4,"1 phút":5]
-            guard let raw = map[value], ble.isAuthenticated else { return }
-            Task {
-                if !(await ble.setScreenTimeout(raw)) { alertText = "Không xác minh được thời gian tắt màn hình."; showAlert = true }
+        .frame(height: routeHeight + cardHeight * 2 + rowSpacing)
+    }
+
+    private func portCard(_ port: Int) -> some View {
+        let tint = portTint(port)
+        let reading = ble.portReadings[port]
+        let enabled = (ble.portMask.map { ($0 & UInt32(1 << (port - 1))) != 0 }) ?? false
+        let readingActive = reading?.isActive ?? false
+        let charging = enabled && readingActive && (reading?.currentAmps ?? 0) > 0.05 && (reading?.watts ?? 0) > 0.1
+        let watts = charging ? (reading?.watts ?? 0) : 0
+        let live = ble.isAuthenticated
+        let isLeftColumn = port == 1 || port == 3
+        let protocolInfo = ble.portProtocols[port]
+        let protocolText: String? = {
+            guard charging, let protocolInfo, let name = protocolInfo.label else { return nil }
+            return protocolInfo.watts > 0 ? "\(name) \(protocolInfo.watts)W" : name
+        }()
+        return ZStack(alignment: .topTrailing) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    if isLeftColumn {
+                        portTitle(port, tint: tint)
+                        if let protocolText { protocolBadge(protocolText, tint: tint) }
+                        Spacer(minLength: 0)
+                    } else {
+                        Spacer(minLength: 0)
+                        if let protocolText { protocolBadge(protocolText, tint: tint) }
+                        portTitle(port, tint: tint)
+                    }
+                }
+                .frame(height: 18)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(String(format: "%.1f", watts))
+                        .font(.system(size: 22, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tint)
+                        .shadow(color: tint.opacity(0.65), radius: 6)
+                        .lineLimit(1)
+                    Text("W")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .foregroundStyle(tint.opacity(0.9))
+                }
+                .padding(.top, 1)
+                HStack(spacing: 4) {
+                    Text(charging
+                         ? String(format: "%.1f V • %.2f A", reading?.voltageVolts ?? 0, reading?.currentAmps ?? 0)
+                         : "- V • - A")
+                        .font(.system(size: 9, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(charging ? Color.white.opacity(0.88) : Color.white.opacity(0.42))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Spacer(minLength: 2)
+                    NeonSwitch(isOn: enabled, tint: tint, disabled: !live || ble.portMask == nil) {
+                        togglePort(port)
+                    }
+                }
+                .padding(.top, 2)
+                Spacer(minLength: 0)
+                HStack(alignment: .bottom, spacing: 4) {
+                    portStatus(tint: tint, charging: charging, enabled: enabled, live: live)
+                    Spacer(minLength: 1)
+                    timerButton(port, tint: tint)
+                    if charging {
+                        Sparkline(values: wattHistory[port] ?? [], tint: tint)
+                            .frame(width: 32, height: 14)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            PortSocketGlyph(usbA: port == 4, tint: tint.opacity(0.85))
+                .padding(.trailing, 9)
+                .padding(.top, isLeftColumn ? 11 : 32)
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 11)
+        .padding(.top, 7)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight)
+        .background(
+            TechCardShape()
+                .fill(LinearGradient(colors: [tint.opacity(charging ? 0.26 : 0.10), Neon.panelBottom.opacity(0.96)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+        )
+        .overlay(
+            TechCardShape()
+                .stroke(tint.opacity(charging ? 0.95 : 0.50), lineWidth: charging ? 1.5 : 1.1)
+        )
+        .overlay(alignment: isLeftColumn ? .trailing : .leading) {
+            Circle()
+                .fill(tint)
+                .frame(width: 6.5, height: 6.5)
+                .shadow(color: tint.opacity(0.9), radius: 5)
+                .offset(x: isLeftColumn ? 3.2 : -3.2, y: cardHeight * 0.08)
+        }
+        .shadow(color: tint.opacity(charging ? 0.28 : 0.10), radius: charging ? 11 : 6)
+    }
+
+    private func portTitle(_ port: Int, tint: Color) -> some View {
+        Text(portLabel(port))
+            .font(.system(size: 17, weight: .black, design: .rounded))
+            .foregroundStyle(tint)
+            .shadow(color: tint.opacity(0.75), radius: 5)
+            .lineLimit(1)
+    }
+
+    private func protocolBadge(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 7.5, weight: .bold, design: .rounded))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(tint.opacity(0.16)))
+            .overlay(Capsule().stroke(tint.opacity(0.55), lineWidth: 1))
+    }
+
+    private func timerButton(_ port: Int, tint: Color) -> some View {
+        let minutes = Int(ble.portCountdowns[port] ?? 0)
+        return Button {
+            timerPort = port
+        } label: {
+            if minutes > 0 {
+                HStack(spacing: 2) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 8, weight: .bold))
+                    Text("\(minutes)")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(tint)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(tint.opacity(0.18)))
+                .overlay(Capsule().stroke(tint.opacity(0.75), lineWidth: 1))
+            } else {
+                Image(systemName: "timer")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 15, height: 15)
             }
         }
+        .buttonStyle(.plain)
+        .disabled(!ble.isAuthenticated)
+        .opacity(ble.isAuthenticated ? 1 : 0.5)
+    }
+
+    private func portStatus(tint: Color, charging: Bool, enabled: Bool, live: Bool) -> some View {
+        HStack(spacing: 4) {
+            if charging {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: tint.opacity(0.9), radius: 4)
+                Text("Đang sạc")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.92))
+            } else if !live {
+                Image(systemName: "powerplug")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.45))
+                Text("Chưa có dữ liệu")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+            } else if !enabled && ble.portMask != nil {
+                Image(systemName: "power")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint.opacity(0.7))
+                Text("Đã tắt")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+            } else {
+                Image(systemName: "powerplug")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                Text("Chưa cắm")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.62))
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private func togglePort(_ port: Int) {
+        let enabled = (ble.portMask.map { ($0 & UInt32(1 << (port - 1))) != 0 }) ?? false
+        Task { @MainActor in
+            if !(await ble.setPort(port, enabled: !enabled)) {
+                alertText = "Không xác minh được lệnh cho cổng \(portLabel(port))."
+                showAlert = true
+            }
+        }
+    }
+
+    private func updateHistory(_ readings: [Int: CuktechPortReading]) {
+        for port in 1...4 {
+            var values = wattHistory[port] ?? []
+            values.append(readings[port]?.watts ?? 0)
+            if values.count > 24 { values.removeFirst(values.count - 24) }
+            wattHistory[port] = values
+        }
+    }
+
+    // MARK: Chế độ sạc
+
+    private var modesPanel: some View {
+        NeonPanel("CHẾ ĐỘ SẠC") {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
+                      spacing: 6) {
+                ForEach(modes) { mode in
+                    modeCard(mode)
+                }
+            }
+        }
+    }
+
+    private func modeCard(_ mode: ChargeMode) -> some View {
+        let active = selectedScene == mode.id
+        return Button {
+            Task { @MainActor in
+                if await ble.setScene(mode.id) {
+                    selectedScene = mode.id
+                } else {
+                    alertText = "Không xác minh được chế độ trên củ sạc."
+                    showAlert = true
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(mode.tint.opacity(active ? 0.30 : 0.12))
+                        .frame(width: 24, height: 24)
+                    Image(systemName: mode.symbol)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(mode.tint)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(mode.title)
+                        .font(.system(size: 9.5, weight: .black, design: .rounded))
+                        .tracking(0.2)
+                        .foregroundStyle(mode.tint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    Text(mode.subtitle)
+                        .font(.system(size: 7.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if active {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(mode.tint)
+                        .shadow(color: mode.tint.opacity(0.8), radius: 5)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(LinearGradient(colors: [mode.tint.opacity(active ? 0.34 : 0.10),
+                                                  mode.tint.opacity(active ? 0.14 : 0.03)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            )
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(mode.tint.opacity(active ? 0.95 : 0.45), lineWidth: active ? 1.5 : 1))
+            .shadow(color: mode.tint.opacity(active ? 0.35 : 0.08), radius: active ? 9 : 5)
+        }
+        .buttonStyle(.plain)
+        .disabled(!ble.isAuthenticated)
+        .opacity(ble.isAuthenticated ? 1 : 0.78)
+    }
+
+    // MARK: Màn hình củ sạc
+
+    private var screenPanel: some View {
+        NeonPanel("MÀN HÌNH CỦ SẠC") {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 5) {
+                    Text("Tự tắt màn hình:")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .lineLimit(1)
+                        .fixedSize()
+                    Spacer(minLength: 2)
+                    ForEach(timeouts) { option in
+                        timeoutChip(option)
+                    }
+                }
+                .frame(height: 22)
+                HStack(spacing: 10) {
+                    toggleItem(title: "Tắt khi rảnh", isOn: ble.screenOffIdle ?? false) {
+                        setBoolSetting(0x13, value: !(ble.screenOffIdle ?? false),
+                                       failure: "Không xác minh được cài đặt tắt khi rảnh.")
+                    }
+                    toggleItem(title: "Khóa xoay màn hình", isOn: ble.screenDirLock ?? false) {
+                        setBoolSetting(0x14, value: !(ble.screenDirLock ?? false),
+                                       failure: "Không xác minh được cài đặt khóa xoay màn hình.")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 22)
+                HStack(spacing: 10) {
+                    toggleItem(title: "Sạc nhỏ giọt cổng A", isOn: ble.usbALowCurrent ?? false) {
+                        setBoolSetting(0x0F, value: !(ble.usbALowCurrent ?? false),
+                                       failure: "Không xác minh được cài đặt sạc nhỏ giọt cổng A.")
+                    }
+                    Spacer(minLength: 0)
+                    temperatureBadge
+                }
+                .frame(height: 22)
+            }
+        }
+    }
+
+    private func timeoutChip(_ option: TimeoutOption) -> some View {
+        let active = screenTimeout == option.id
+        return Button {
+            Task { @MainActor in
+                if await ble.setScreenTimeout(option.id) {
+                    screenTimeout = option.id
+                } else {
+                    alertText = "Không xác minh được thời gian tắt màn hình."
+                    showAlert = true
+                }
+            }
+        } label: {
+            Text(option.label)
+                .font(.system(size: 8, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(active ? Neon.ink : Color.white.opacity(0.8))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .background(chipFill(active: active), in: Capsule())
+                .overlay(Capsule().stroke(Neon.cyan.opacity(active ? 0.95 : 0.30), lineWidth: 1))
+                .shadow(color: Neon.cyan.opacity(active ? 0.45 : 0), radius: 6)
+        }
+        .buttonStyle(.plain)
+        .disabled(!ble.isAuthenticated)
+        .opacity(ble.isAuthenticated ? 1 : 0.7)
+    }
+
+    private func chipFill(active: Bool) -> LinearGradient {
+        if active {
+            return LinearGradient(colors: [Neon.cyan, Color(red: 0.35, green: 0.78, blue: 1.0)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+        return LinearGradient(colors: [Color.white.opacity(0.08), Color.white.opacity(0.03)],
+                              startPoint: .top, endPoint: .bottom)
+    }
+
+    private func toggleItem(title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            NeonSwitch(isOn: isOn, tint: Neon.cyan, disabled: !ble.isAuthenticated, action: action)
+            Text(title)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+    }
+
+    private var temperatureBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "thermometer.medium")
+                .font(.system(size: 10, weight: .bold))
+            Text("Nhiệt độ —")
+                .font(.system(size: 8, weight: .bold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Neon.cyan)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Neon.cyan.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Neon.cyan.opacity(0.55), lineWidth: 1))
+    }
+
+    private func setBoolSetting(_ piid: UInt16, value: Bool, failure: String) {
+        Task { @MainActor in
+            if !(await ble.setBool(piid, value: value)) {
+                alertText = failure
+                showAlert = true
+            }
+        }
+    }
+
+    // MARK: Chân trang
+
+    private var footer: some View {
+        HStack {
+            Text("Phiên bản 1.0.0 • Cuktech OS Hub")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.7))
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(ble.isAuthenticated ? Neon.green : Neon.amber)
+                    .frame(width: 5.5, height: 5.5)
+                    .shadow(color: (ble.isAuthenticated ? Neon.green : Neon.amber).opacity(0.9), radius: 4)
+                Text(ble.isAuthenticated ? "Hoạt động tốt" : "Chờ kết nối")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(ble.isAuthenticated ? Neon.green : Neon.amber)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    // MARK: Kết nối Bluetooth
+
+    private var tokenPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Nhập mã token MiOT")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+            Text("Dán mã token 24 ký tự hex của củ sạc. Mã chỉ lưu trong Keychain trên iPhone này; lưu xong ô nhập tự ẩn.")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 8) {
+                TextField("Mã token 24 ký tự hex", text: $tokenInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.10)))
+                    .foregroundStyle(.white)
+                Button("Lưu mã") {
+                    ble.saveToken(hex: tokenInput)
+                    tokenInput = ""
+                }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Neon.cyan)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Neon.cyan.opacity(0.14)))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Neon.cyan.opacity(0.6), lineWidth: 1))
+                .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 24)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Neon.cyan.opacity(0.35), lineWidth: 1))
     }
 
     private var bluetoothSheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(ble.status).font(.subheadline.weight(.semibold))
-                    Text(ble.protocolStatus).font(.caption).foregroundStyle(ble.isAuthenticated ? .green : .orange)
+                    Text(ble.status)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text(ble.protocolStatus)
+                        .font(.caption)
+                        .foregroundStyle(ble.isAuthenticated ? Neon.green : Neon.amber)
+                    if !ble.hasToken {
+                        tokenPanel
+                    }
                     if let name = ble.connectedName {
-                        Label(name, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Label(name, systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(Neon.green)
                         Button("NGẮT KẾT NỐI", role: .destructive) { ble.disconnect() }
                     }
                     if ble.hasSavedDevice {
-                        Text("Thiết bị đã lưu · App tự kết nối lại khi mở").font(.caption).foregroundStyle(.green)
+                        Text("Thiết bị đã lưu · App tự kết nối lại khi mở")
+                            .font(.caption)
+                            .foregroundStyle(Neon.green)
                         Button("KẾT NỐI LẠI") { ble.reconnectSaved() }
                     } else {
-                        Button(ble.isScanning ? "ĐANG QUÉT…" : "QUÉT THIẾT BỊ CUKTECH") { ble.scan() }.disabled(ble.isScanning)
+                        Button(ble.isScanning ? "ĐANG QUÉT…" : "QUÉT THIẾT BỊ CUKTECH") { ble.scan() }
+                            .disabled(ble.isScanning)
                     }
                     ForEach(ble.devices) { device in
                         Button {
                             ble.connect(device.id)
                             showBluetooth = false
                         } label: {
-                            HStack { Text(device.name); Spacer(); Text("\(device.rssi) dBm").foregroundStyle(.secondary) }
+                            HStack {
+                                Text(device.name)
+                                Spacer()
+                                Text("\(device.rssi) dBm").foregroundStyle(.secondary)
+                            }
                         }
                     }
                     if !ble.isAuthenticated {
                         Text("Dữ liệu công suất và điều khiển nâng cao cần xác thực MiOT bằng token thiết bị hợp lệ.")
-                            .font(.caption2).foregroundStyle(.orange)
+                            .font(.caption2)
+                            .foregroundStyle(Neon.amber)
                     }
-                }.padding()
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(bg)
+            .background(background.ignoresSafeArea())
             .navigationTitle("Kết nối Bluetooth")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Đóng") { showBluetooth = false }.foregroundStyle(cyan) } }
-        }.preferredColorScheme(.dark)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") { showBluetooth = false }.foregroundStyle(Neon.cyan)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Đồng hồ vòng neon
+
+private func neonArc(center: CGPoint, radius: CGFloat, from: Double, to: Double) -> Path {
+    var path = Path()
+    path.addArc(center: center, radius: radius,
+                startAngle: .degrees(from - 90),
+                endAngle: .degrees(to - 90),
+                clockwise: false)
+    return path
+}
+
+private func strokeNeon(_ context: inout GraphicsContext, path: Path, color: Color, width: CGFloat, glow: Bool) {
+    if glow {
+        context.stroke(path, with: .color(color.opacity(0.22)),
+                       style: StrokeStyle(lineWidth: width * 3.2, lineCap: .round, lineJoin: .round))
+    }
+    context.stroke(path, with: .color(color),
+                   style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+}
+
+private struct GaugeRingsView: View {
+    let ratio: Double
+
+    var body: some View {
+        Canvas { context, size in
+            self.draw(&context, size: size)
+        }
     }
 
-    private var panel: some View {
-        RoundedRectangle(cornerRadius: 15)
-            .fill(LinearGradient(colors: [Color(red: 0.025, green: 0.075, blue: 0.09), Color(red: 0.012, green: 0.035, blue: 0.05)],
-                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay(RoundedRectangle(cornerRadius: 15).stroke(cyan.opacity(0.22), lineWidth: 1))
+    private func draw(_ context: inout GraphicsContext, size: CGSize) {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let radius = min(size.width, size.height) / 2
+
+        strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.86, from: 0, to: 360),
+                   color: Neon.cyan.opacity(0.14), width: 1, glow: false)
+        drawTicks(&context, center: center, radius: radius)
+
+        let outer: [(Double, Double, Color)] = [
+            (-64, -22, Neon.cyan),
+            (16, 48, Neon.magenta),
+            (112, 150, Neon.cyan),
+            (196, 228, Neon.green),
+            (246, 268, Neon.cyan),
+            (282, 302, Neon.green)
+        ]
+        for segment in outer {
+            strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.93,
+                                               from: segment.0, to: segment.1),
+                       color: segment.2.opacity(0.85), width: 2.4, glow: true)
+        }
+
+        let middle: [(Double, Double, Color)] = [
+            (-138, -96, Neon.green),
+            (-74, -32, Neon.cyan),
+            (10, 52, Neon.magenta),
+            (78, 118, Neon.magenta),
+            (140, 176, Neon.cyan),
+            (194, 232, Neon.amber),
+            (246, 288, Neon.green)
+        ]
+        for segment in middle {
+            strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.82,
+                                               from: segment.0, to: segment.1),
+                       color: segment.2.opacity(0.9), width: 4.5, glow: true)
+        }
+
+        let main: [(Double, Double, Color)] = [
+            (-56, -8, Neon.cyan),
+            (8, 52, Neon.magenta),
+            (66, 108, Neon.magenta),
+            (122, 166, Neon.cyan),
+            (180, 224, Neon.amber),
+            (238, 284, Neon.green),
+            (296, 340, Neon.cyan)
+        ]
+        for segment in main {
+            strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.70,
+                                               from: segment.0, to: segment.1),
+                       color: segment.2, width: 8.5, glow: true)
+        }
+
+        strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.56, from: 0, to: 360),
+                   color: .white.opacity(0.08), width: 2.4, glow: false)
+        if ratio > 0 {
+            let sweep = max(0.02, min(1.0, ratio))
+            strokeNeon(&context, path: neonArc(center: center, radius: radius * 0.56,
+                                               from: 150, to: 150 + sweep * 240),
+                       color: Neon.cyan.opacity(0.95), width: 2.4, glow: true)
+        }
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title).font(.system(size: 9, weight: .black, design: .rounded)).tracking(1.25).foregroundStyle(cyan)
+    private func drawTicks(_ context: inout GraphicsContext, center: CGPoint, radius: CGFloat) {
+        for index in 0..<72 {
+            let degrees = Double(index) * 5.0 - 90.0
+            let radians = degrees * Double.pi / 180.0
+            let inner = radius * (index % 6 == 0 ? 0.965 : 0.975)
+            let outerRadius = radius * 0.985
+            var path = Path()
+            path.move(to: CGPoint(x: center.x + CGFloat(cos(radians)) * inner,
+                                  y: center.y + CGFloat(sin(radians)) * inner))
+            path.addLine(to: CGPoint(x: center.x + CGFloat(cos(radians)) * outerRadius,
+                                     y: center.y + CGFloat(sin(radians)) * outerRadius))
+            context.stroke(path, with: .color(Neon.cyan.opacity(index % 6 == 0 ? 0.35 : 0.18)),
+                           style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        }
+    }
+}
+
+// MARK: - Sóng công suất
+
+private struct LiveWaveform: View {
+    let active: Bool
+    let tint: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+            Canvas { context, size in
+                self.draw(&context, size: size, time: timeline.date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+
+    private func draw(_ context: inout GraphicsContext, size: CGSize, time: Double) {
+        let centerY = size.height / 2
+        let amplitude = active ? size.height * 0.30 : size.height * 0.08
+        let speed = active ? 2.8 : 0.9
+        let layers: [(offset: Double, color: Color, width: CGFloat)] = [
+            (0.0, tint, 1.6),
+            (1.6, Neon.magenta, 1.0)
+        ]
+        for layer in layers {
+            var path = Path()
+            let steps = 56
+            for step in 0...steps {
+                let progress = Double(step) / Double(steps)
+                let x = size.width * CGFloat(progress)
+                let envelope = sin(progress * Double.pi)
+                let wave = sin(progress * Double.pi * 3.0 + time * speed + layer.offset)
+                let y = centerY + CGFloat(wave * envelope) * amplitude
+                if step == 0 {
+                    path.move(to: CGPoint(x: x, y: y))
+                } else {
+                    path.addLine(to: CGPoint(x: x, y: y))
+                }
+            }
+            context.stroke(path, with: .color(layer.color.opacity(0.25)),
+                           style: StrokeStyle(lineWidth: layer.width * 3.0, lineCap: .round, lineJoin: .round))
+            context.stroke(path, with: .color(layer.color.opacity(0.95)),
+                           style: StrokeStyle(lineWidth: layer.width, lineCap: .round, lineJoin: .round))
+        }
+    }
+}
+
+// MARK: - Dây neon nối đồng hồ với cổng
+
+private struct PortRoutingCanvas: View {
+    let routeHeight: CGFloat
+    let cardHeight: CGFloat
+    let rowSpacing: CGFloat
+
+    var body: some View {
+        Canvas { context, size in
+            self.draw(&context, size: size)
+        }
+    }
+
+    private func draw(_ context: inout GraphicsContext, size: CGSize) {
+        let centerX = size.width / 2
+        let rowOne = routeHeight + cardHeight * 0.58
+        let rowTwo = routeHeight + cardHeight + rowSpacing + cardHeight * 0.58
+        // Kênh giữa rộng 58pt: mép trong của mỗi thẻ cổng cách tâm 29pt.
+        let edge: CGFloat = 29
+        let runs: [(side: CGFloat, rowY: CGFloat, trunk: CGFloat, port: Int)] = [
+            (-1, rowOne, 3.5, 1),
+            (1, rowOne, 3.5, 2),
+            (-1, rowTwo, 7.5, 3),
+            (1, rowTwo, 7.5, 4)
+        ]
+        for run in runs {
+            let tint = portTint(run.port)
+            let trunkX = centerX + run.side * run.trunk
+            let endX = centerX + run.side * edge
+            var path = Path()
+            path.move(to: CGPoint(x: trunkX, y: 0))
+            path.addLine(to: CGPoint(x: trunkX, y: run.rowY - 14))
+            path.addQuadCurve(to: CGPoint(x: endX, y: run.rowY),
+                              control: CGPoint(x: trunkX, y: run.rowY))
+            strokeNeon(&context, path: path, color: tint, width: 1.8, glow: true)
+        }
+    }
+}
+
+// MARK: - Khối giao diện neon
+
+private struct NeonPanel<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Text(title)
+                    .font(.system(size: 9.5, weight: .black, design: .rounded))
+                    .tracking(1.1)
+                    .foregroundStyle(Neon.cyan)
+                    .shadow(color: Neon.cyan.opacity(0.6), radius: 5)
+                    .lineLimit(1)
+                StripeAccent()
+                Spacer(minLength: 0)
+            }
+            .frame(height: 14)
+            content
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 13)
+                .fill(LinearGradient(colors: [Neon.panelTop.opacity(0.92), Neon.panelBottom.opacity(0.92)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(Neon.cyan.opacity(0.45), lineWidth: 1))
+        .shadow(color: Neon.cyan.opacity(0.10), radius: 9)
+    }
+}
+
+private struct StripeAccent: View {
+    var body: some View {
+        HStack(spacing: 2.5) {
+            ForEach(0..<5, id: \.self) { index in
+                Parallelogram()
+                    .fill(Neon.cyan.opacity(0.85 - Double(index) * 0.15))
+                    .frame(width: 7, height: 8)
+                    .shadow(color: Neon.cyan.opacity(0.5), radius: 3)
+            }
+        }
+    }
+}
+
+private struct Parallelogram: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + rect.width * 0.45, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.45, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct TechCardShape: Shape {
+    var cut: CGFloat = 12
+    var step: CGFloat = 10
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + cut, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - step, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - step, y: rect.minY + step))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + step))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cut))
+        path.addLine(to: CGPoint(x: rect.maxX - cut, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + step, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + step, y: rect.maxY - step))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - step))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + cut))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct PortSocketGlyph: View {
+    let usbA: Bool
+    let tint: Color
+
+    var body: some View {
+        if usbA {
+            RoundedRectangle(cornerRadius: 2.5)
+                .stroke(tint, lineWidth: 1.3)
+                .frame(width: 22, height: 11)
+                .overlay(RoundedRectangle(cornerRadius: 1).fill(tint).frame(width: 13, height: 2.6))
+        } else {
+            Capsule()
+                .stroke(tint, lineWidth: 1.3)
+                .frame(width: 22, height: 9)
+                .overlay(Capsule().fill(tint).frame(width: 11, height: 1.8))
+        }
+    }
+}
+
+private struct NeonSwitch: View {
+    let isOn: Bool
+    let tint: Color
+    let disabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Capsule()
+                    .fill(isOn ? tint.opacity(0.30) : Color.white.opacity(0.10))
+                Capsule()
+                    .stroke(isOn ? tint : Color.white.opacity(0.28), lineWidth: 1)
+                Circle()
+                    .fill(isOn ? Color.white : Color.white.opacity(0.45))
+                    .frame(width: 12, height: 12)
+                    .shadow(color: isOn ? tint : .clear, radius: 4)
+                    .frame(maxWidth: .infinity, alignment: isOn ? .trailing : .leading)
+                    .padding(.horizontal, 2)
+            }
+            .frame(width: 36, height: 19)
+            .shadow(color: isOn ? tint.opacity(0.45) : .clear, radius: 5)
+            .opacity(disabled ? 0.5 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .animation(.easeInOut(duration: 0.16), value: isOn)
+    }
+}
+
+private struct Sparkline: View {
+    let values: [Double]
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { geometry in
+            let path = line(in: geometry.size)
+            ZStack {
+                path.stroke(tint.opacity(0.30),
+                            style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                path.stroke(tint, style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+            }
+            .shadow(color: tint.opacity(0.7), radius: 3)
+        }
+    }
+
+    private func line(in size: CGSize) -> Path {
+        var path = Path()
+        guard values.count > 1, size.width > 0, size.height > 0 else { return path }
+        let peak = max(values.max() ?? 1, 0.5)
+        for (index, value) in values.enumerated() {
+            let x = size.width * CGFloat(index) / CGFloat(values.count - 1)
+            let ratio = CGFloat(max(0, min(1, value / peak)))
+            let y = size.height * (1 - ratio) * 0.9 + 1
+            let point = CGPoint(x: x, y: y)
+            if index == 0 {
+                path.move(to: point)
+            } else {
+                path.addLine(to: point)
+            }
+        }
+        return path
     }
 }
 
 
-private struct DashboardHeaderView: View {
-    let connectedName: String?
-    let accent: Color
-    let onBluetoothTap: () -> Void
+// MARK: - Hẹn giờ tắt cổng
+
+private struct TimerTarget: Identifiable {
+    let id: Int
+}
+
+private struct TimerPreset: Identifiable {
+    let id: Int
+    let label: String
+}
+
+private struct PortTimerSheet: View {
+    let port: Int
+    let tint: Color
+    let current: Int
+    let live: Bool
+    let apply: (Int) async -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var minutesText = ""
+    @State private var message: String?
+    @State private var busy = false
+
+    private let presets: [TimerPreset] = [
+        TimerPreset(id: 30, label: "30 phút"),
+        TimerPreset(id: 60, label: "1 giờ"),
+        TimerPreset(id: 120, label: "2 giờ"),
+        TimerPreset(id: 240, label: "4 giờ")
+    ]
 
     var body: some View {
-        HStack(spacing: 9) {
-            menuControl
-            logo
-            titles
-            Spacer(minLength: 2)
-            connectionControl
-        }
-    }
-
-    private var menuControl: some View {
-        Button(action: onBluetoothTap) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
-                .frame(width: 30, height: 38)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var logo: some View {
-        ZStack {
-            Circle()
-                .fill(Color.yellow.opacity(0.13))
-                .frame(width: 38, height: 38)
-            Image(systemName: "bolt.fill")
-                .font(.system(size: 22, weight: .black))
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [.yellow, accent],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .shadow(color: accent.opacity(0.8), radius: 8)
-        }
-    }
-
-    private var titles: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("CUKTECH 10 ULTRA")
-                .font(.system(size: 15, weight: .black, design: .rounded))
-                .tracking(0.35)
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text("POWER CONTROL")
-                .font(.system(size: 8, weight: .bold))
-                .tracking(2.8)
-                .foregroundStyle(accent)
-        }
-    }
-
-    private var connectionControl: some View {
-        Button(action: onBluetoothTap) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(connectionTint)
-                    .frame(width: 6, height: 6)
-                connectionLabel
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(current > 0
+                         ? "Cổng \(portLabel(port)) sẽ tắt sau \(current) phút."
+                         : "Cổng \(portLabel(port)) chưa hẹn giờ.")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                              spacing: 8) {
+                        ForEach(presets) { preset in
+                            Button {
+                                Task { @MainActor in await submit(preset.id) }
+                            } label: {
+                                Text(preset.label)
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .foregroundStyle(tint)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.14)))
+                                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(tint.opacity(0.6), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!live || busy)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        TextField("Số phút", text: $minutesText)
+                            .keyboardType(.numberPad)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.10)))
+                            .foregroundStyle(.white)
+                        Button("Áp dụng") {
+                            guard let value = Int(minutesText.trimmingCharacters(in: .whitespaces)) else {
+                                message = "Nhập số phút từ 1 đến 1440."
+                                return
+                            }
+                            Task { @MainActor in await submit(value) }
+                        }
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.14)))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(tint.opacity(0.6), lineWidth: 1))
+                        .disabled(!live || busy)
+                    }
+                    if let message {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(Neon.amber)
+                    }
+                    if current > 0 {
+                        Button(role: .destructive) {
+                            Task { @MainActor in await submit(0) }
+                        } label: {
+                            Text("Huỷ hẹn giờ")
+                                .font(.system(size: 12, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 9).fill(Color.red.opacity(0.18)))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.red.opacity(0.6), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!live || busy)
+                    }
+                    if !live {
+                        Text("Cần kết nối và xác thực MiOT trước khi đặt hẹn giờ.")
+                            .font(.caption2)
+                            .foregroundStyle(Neon.amber)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .foregroundStyle(connectionTint)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 8)
-            .background(connectionTint.opacity(0.1), in: Capsule())
-            .overlay(Capsule().stroke(connectionTint.opacity(0.35)))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var connectionLabel: some View {
-        Group {
-            if let name = connectedName {
-                Text("Đã kết nối \\(name)")
-            } else {
-                Text("Chưa kết nối")
+            .background(LinearGradient(colors: [Neon.panelTop, Neon.background],
+                                       startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+            .navigationTitle("Hẹn giờ cổng \(portLabel(port))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }.foregroundStyle(Neon.cyan)
+                }
             }
         }
-        .font(.system(size: 9, weight: .bold))
-        .lineLimit(1)
+        .preferredColorScheme(.dark)
     }
 
-    private var connectionTint: Color {
-        connectedName == nil ? .orange : .green
+    @MainActor
+    private func submit(_ minutes: Int) async {
+        guard live else {
+            message = "Cần xác thực MiOT trước khi đặt hẹn giờ."
+            return
+        }
+        if minutes != 0 && !(1...1440).contains(minutes) {
+            message = "Số phút phải từ 1 đến 1440."
+            return
+        }
+        busy = true
+        let success = await apply(minutes)
+        busy = false
+        if success {
+            dismiss()
+        } else {
+            message = minutes == 0
+                ? "Không xoá được hẹn giờ trên củ sạc."
+                : "Không xác minh được hẹn giờ trên củ sạc."
+        }
     }
 }

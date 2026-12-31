@@ -39,6 +39,36 @@ struct MiotPropertyFrame {
     var isGetResult: Bool { opcode == 0x03 }
 }
 
+/// PIID 17 (C1/C2) và PIID 18 (C3/A): mỗi cổng gồm 1 byte mã chuẩn sạc và 1 byte công suất đã thoả thuận (W).
+struct CuktechPortProtocol: Equatable {
+    let code: Int
+    let watts: Int
+
+    var isActive: Bool { code != 0 }
+
+    var label: String? {
+        switch code {
+        case 0: return nil
+        case 1, 2: return "5V"
+        case 3, 0x70: return "QC"
+        case 4: return "AFC"
+        case 5: return "FCP"
+        case 6: return "SCP"
+        case 7, 0x80: return "PD"
+        case 8, 9: return "PPS"
+        case 10: return "UFCS"
+        case 0x60: return "USB-A"
+        default: return nil
+        }
+    }
+
+    static func pair(from value: UInt32) -> (first: CuktechPortProtocol, second: CuktechPortProtocol) {
+        let first = CuktechPortProtocol(code: Int((value >> 24) & 0xFF), watts: Int((value >> 16) & 0xFF))
+        let second = CuktechPortProtocol(code: Int((value >> 8) & 0xFF), watts: Int(value & 0xFF))
+        return (first, second)
+    }
+}
+
 enum CuktechMiot {
     static func uuid(_ short: String) -> String {
         String(format: "0000%@-0000-1000-8000-00805F9B34FB", short).lowercased()

@@ -30,11 +30,17 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var hasSavedDevice = UserDefaults.standard.string(forKey: BLEManager.savedPeripheralKey) != nil
     @Published var isAuthenticated = false
     @Published var needsToken = false
+    @Published var hasToken = CuktechSecrets.loadToken() != nil
     @Published var portReadings: [Int: CuktechPortReading] = [:]
     @Published var totalWatts = 0.0
     @Published var portMask: UInt32?
     @Published var selectedScene: UInt8?
     @Published var screenTimeout: UInt8?
+    @Published var screenOffIdle: Bool?
+    @Published var screenDirLock: Bool?
+    @Published var usbALowCurrent: Bool?
+    @Published var portCountdowns: [Int: UInt16] = [:]
+    @Published var portProtocols: [Int: CuktechPortProtocol] = [:]
     @Published var protocolStatus = "Chưa xác thực MiOT"
 
     private static let savedPeripheralKey = "cuktech.savedPeripheralUUID"
@@ -74,6 +80,7 @@ final class BLEManager: NSObject, ObservableObject {
         do {
             try CuktechSecrets.saveToken(token)
             needsToken = false
+            hasToken = true
             if connectedPeripheral != nil && hasMiotService {
                 Task { await authenticateAndStart() }
             }
@@ -170,6 +177,11 @@ final class BLEManager: NSObject, ObservableObject {
         portReadings.removeAll()
         totalWatts = 0
         portMask = nil
+        screenOffIdle = nil
+        screenDirLock = nil
+        usbALowCurrent = nil
+        portCountdowns.removeAll()
+        portProtocols.removeAll()
         characteristics.removeAll()
         notificationBuffers.removeAll()
         pendingPropertyValues.removeAll()
@@ -383,7 +395,7 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     private func refreshAllProperties() async {
-        for piid in [1, 2, 3, 4, 5, 6, 16] {
+        for piid in [1, 2, 3, 4, 5, 6, 16, 17, 18, 0x0F, 0x13, 0x14, 9, 10, 11, 12] {
             _ = await getProperty(UInt16(piid))
         }
     }
@@ -419,14 +431,16 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    private func setProperty(_ piid: UInt16, value: UInt32) async -> Bool {
+    private func setProperty(_ piid: UInt16, value: UInt32,
+                             typeOverride: UInt16? = nil, lengthOverride: Int? = nil) async -> Bool {
         guard isAuthenticated, let keys = sessionKeys else { return false }
         while commandInFlight { try? await Task.sleep(for: .milliseconds(40)) }
         commandInFlight = true
         defer { commandInFlight = false }
         let sequence = miotSequence
         miotSequence &+= 1
-        let frame = buildMiotFrame(sequence: sequence, piid: piid, value: value)
+        let frame = buildMiotFrame(sequence: sequence, piid: piid, value: value,
+                                   typeOverride: typeOverride, lengthOverride: lengthOverride)
         do {
             let counter = sendCounter
             let encrypted = try keys.encrypt(frame, counter: counter)
@@ -443,14 +457,24 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    private func buildMiotFrame(sequence: UInt8, piid: UInt16, value: UInt32?) -> Data {
+    private func buildMiotFrame(sequence: UInt8, piid: UInt16, value: UInt32?,
+                                typeOverride: UInt16? = nil, lengthOverride: Int? = nil) -> Data {
         let bytes: Data
         let type: UInt16
         let opcode: UInt8
         if let value {
             opcode = 0x00
-            if value <= 0xFF { bytes = Data([UInt8(value)]); type = 1 }
-            else { bytes = value.littleEndianData; type = 5 }
+            if let typeOverride, let lengthOverride {
+                type = typeOverride
+                let raw: [UInt8] = (0..<lengthOverride).map { UInt8((value >> UInt32(8 * $0)) & 0xFF) }
+                bytes = Data(raw)
+            } else if value <= 0xFF {
+                bytes = Data([UInt8(value)])
+                type = 1
+            } else {
+                bytes = value.littleEndianData
+                type = 5
+            }
         } else {
             opcode = 0x02
             bytes = Data([0])
@@ -524,7 +548,15 @@ final class BLEManager: NSObject, ObservableObject {
             }
         case 5: selectedScene = UInt8(truncatingIfNeeded: value)
         case 6: screenTimeout = UInt8(truncatingIfNeeded: value)
+        case 9...12: portCountdowns[Int(piid) - 8] = UInt16(truncatingIfNeeded: value)
+        case 17...18:
+            let pair = CuktechPortProtocol.pair(from: value)
+            portProtocols[piid == 17 ? 1 : 3] = pair.first
+            portProtocols[piid == 17 ? 2 : 4] = pair.second
         case 16: portMask = value
+        case 0x0F: usbALowCurrent = value != 0
+        case 0x13: screenOffIdle = value != 0
+        case 0x14: screenDirLock = value != 0
         default: break
         }
     }
@@ -556,6 +588,30 @@ final class BLEManager: NSObject, ObservableObject {
         guard await setProperty(6, value: UInt32(timeout)),
               let verified = await getProperty(6), verified == UInt32(timeout) else { return false }
         screenTimeout = timeout
+        return true
+    }
+
+    func setBool(_ piid: UInt16, value: Bool) async -> Bool {
+        let raw: UInt32 = value ? 1 : 0
+        guard await setProperty(piid, value: raw),
+              let verified = await getProperty(piid), verified == raw else { return false }
+        switch piid {
+        case 0x0F: usbALowCurrent = value
+        case 0x13: screenOffIdle = value
+        case 0x14: screenDirLock = value
+        default: break
+        }
+        return true
+    }
+
+    /// PIID 9..12 là hẹn giờ tắt của C1/C2/C3/A (phút, 0 = huỷ). Ghi dạng UINT16 rồi đọc lại để xác minh.
+    func setPortCountdown(_ port: Int, minutes: Int) async -> Bool {
+        guard (1...4).contains(port) else { return false }
+        let clamped = max(0, min(1440, minutes))
+        let piid = UInt16(8 + port)
+        guard await setProperty(piid, value: UInt32(clamped), typeOverride: 3, lengthOverride: 2),
+              let verified = await getProperty(piid), verified == UInt32(clamped) else { return false }
+        portCountdowns[port] = UInt16(clamped)
         return true
     }
 }

@@ -5,7 +5,7 @@ on:
 
 env:
   PROJECT: TriBuiCuktech.xcodeproj
-  SCHEME: TriBuiCuktech
+  SCHEME: CUKTECH10ULTRA
   CONFIGURATION: Release
   BUNDLE_ID: com.anh.cuktech10ultra.ios
   ARCHIVE_PATH: build/TriBuiCuktech.xcarchive
@@ -26,9 +26,9 @@ jobs:
           set -euo pipefail
           test -f "$PROJECT/project.pbxproj"
           test -f "$PROJECT/xcshareddata/xcschemes/$SCHEME.xcscheme"
-          test -f "$SCHEME/Info.plist"
-          test -f "$SCHEME/Assets.xcassets/AppIcon.appiconset/Contents.json"
-          test -f "$SCHEME/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png"
+          test -f "TriBuiCuktech/Info.plist"
+          test -f "TriBuiCuktech/Assets.xcassets/AppIcon.appiconset/Contents.json"
+          test -f "TriBuiCuktech/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png"
 
       - name: List project and schemes
         run: xcodebuild -list -project "$PROJECT"
