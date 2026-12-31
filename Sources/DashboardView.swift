@@ -350,7 +350,8 @@ struct DashboardView: View {
 
     private var portsSection: some View {
         ZStack(alignment: .top) {
-            PortRoutingCanvas(routeHeight: routeHeight, cardHeight: cardHeight, rowSpacing: rowSpacing)
+            PortRoutingCanvas(routeHeight: routeHeight, cardHeight: cardHeight, rowSpacing: rowSpacing,
+                              flows: portFlows)
                 .frame(height: routeHeight + cardHeight * 2 + rowSpacing)
                 .allowsHitTesting(false)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: columnSpacing),
@@ -363,6 +364,18 @@ struct DashboardView: View {
             .padding(.top, routeHeight)
         }
         .frame(height: routeHeight + cardHeight * 2 + rowSpacing)
+    }
+
+    /// Cường độ dòng điện trên từng nhánh (0…1) để vẽ hiệu ứng điện chạy dọc dây neon.
+    private var portFlows: [Int: Double] {
+        var result: [Int: Double] = [:]
+        for port in 1...4 {
+            let enabled = (ble.portMask.map { ($0 & UInt32(1 << (port - 1))) != 0 }) ?? true
+            guard enabled, let reading = ble.portReadings[port],
+                  reading.isActive, reading.currentAmps > 0.05, reading.watts > 0.1 else { continue }
+            result[port] = min(max(reading.watts / 100.0, 0.15), 1.0)
+        }
+        return result
     }
 
     private func portCard(_ port: Int) -> some View {
@@ -1003,7 +1016,7 @@ private struct GaugeRingsView: View {
     let spinning: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !spinning)) { timeline in
+        TimelineView(.animation(paused: !spinning)) { timeline in
             Canvas { context, size in
                 self.draw(&context, size: size, time: timeline.date.timeIntervalSinceReferenceDate)
             }
@@ -1013,9 +1026,9 @@ private struct GaugeRingsView: View {
     private func draw(_ context: inout GraphicsContext, size: CGSize, time: TimeInterval) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let radius = min(size.width, size.height) / 2
-        // Khi đang sạc, các vòng neon quay tròn, nhanh dần theo công suất.
-        let speed = 22.0 + min(max(ratio, 0), 1) * 95.0
-        let spin = spinning ? (time * speed).truncatingRemainder(dividingBy: 360) : 0
+        // Tốc độ quay cố định để vòng không bị giật khi công suất thay đổi;
+        // mức công suất thể hiện qua vòng cung quét bên trong.
+        let spin = (time * 64.0).truncatingRemainder(dividingBy: 360)
         let spinMain = spin
         let spinMiddle = -spin * 0.7
         let spinOuter = spin * 0.4
@@ -1079,19 +1092,31 @@ private struct GaugeRingsView: View {
     }
 
     private func drawTicks(_ context: inout GraphicsContext, center: CGPoint, radius: CGFloat) {
+        // Gom toàn bộ vạch chia vào hai Path để mỗi khung hình chỉ cần 2 lần vẽ.
+        var minor = Path()
+        var major = Path()
         for index in 0..<72 {
             let degrees = Double(index) * 5.0 - 90.0
             let radians = degrees * Double.pi / 180.0
-            let inner = radius * (index % 6 == 0 ? 0.965 : 0.975)
+            let isMajor = index % 6 == 0
+            let inner = radius * (isMajor ? 0.965 : 0.975)
             let outerRadius = radius * 0.985
-            var path = Path()
-            path.move(to: CGPoint(x: center.x + CGFloat(cos(radians)) * inner,
-                                  y: center.y + CGFloat(sin(radians)) * inner))
-            path.addLine(to: CGPoint(x: center.x + CGFloat(cos(radians)) * outerRadius,
-                                     y: center.y + CGFloat(sin(radians)) * outerRadius))
-            context.stroke(path, with: .color(Neon.cyan.opacity(index % 6 == 0 ? 0.35 : 0.18)),
-                           style: StrokeStyle(lineWidth: 1, lineCap: .round))
+            let start = CGPoint(x: center.x + CGFloat(cos(radians)) * inner,
+                                y: center.y + CGFloat(sin(radians)) * inner)
+            let end = CGPoint(x: center.x + CGFloat(cos(radians)) * outerRadius,
+                              y: center.y + CGFloat(sin(radians)) * outerRadius)
+            if isMajor {
+                major.move(to: start)
+                major.addLine(to: end)
+            } else {
+                minor.move(to: start)
+                minor.addLine(to: end)
+            }
         }
+        context.stroke(major, with: .color(Neon.cyan.opacity(0.35)),
+                       style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        context.stroke(minor, with: .color(Neon.cyan.opacity(0.18)),
+                       style: StrokeStyle(lineWidth: 1, lineCap: .round))
     }
 }
 
@@ -1102,7 +1127,7 @@ private struct LiveWaveform: View {
     let tint: Color
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+        TimelineView(.animation) { timeline in
             Canvas { context, size in
                 self.draw(&context, size: size, time: timeline.date.timeIntervalSinceReferenceDate)
             }
@@ -1146,14 +1171,17 @@ private struct PortRoutingCanvas: View {
     let routeHeight: CGFloat
     let cardHeight: CGFloat
     let rowSpacing: CGFloat
+    let flows: [Int: Double]
 
     var body: some View {
-        Canvas { context, size in
-            self.draw(&context, size: size)
+        TimelineView(.animation(paused: flows.isEmpty)) { timeline in
+            Canvas { context, size in
+                self.draw(&context, size: size, time: timeline.date.timeIntervalSinceReferenceDate)
+            }
         }
     }
 
-    private func draw(_ context: inout GraphicsContext, size: CGSize) {
+    private func draw(_ context: inout GraphicsContext, size: CGSize, time: TimeInterval) {
         let centerX = size.width / 2
         let rowOne = routeHeight + cardHeight * 0.58
         let rowTwo = routeHeight + cardHeight + rowSpacing + cardHeight * 0.58
@@ -1175,8 +1203,39 @@ private struct PortRoutingCanvas: View {
             path.addLine(to: CGPoint(x: trunkX, y: run.rowY - 14))
             path.addQuadCurve(to: CGPoint(x: endX, y: run.rowY),
                               control: CGPoint(x: trunkX, y: run.rowY))
-            strokeNeon(&context, path: path, color: tint, width: 1.8, glow: true)
+            let power = flows[run.port] ?? 0
+            if power > 0 {
+                // Có dòng điện qua nhánh: nền sáng hơn và các vệt LED chạy dọc dây,
+                // đổi màu nhẹ nhàng như đèn ROG. Dòng càng lớn chạy càng nhanh.
+                strokeNeon(&context, path: path, color: tint.opacity(0.55), width: 1.8, glow: true)
+                drawFlowLayers(&context, path: path, tint: tint, power: power, time: time)
+            } else {
+                strokeNeon(&context, path: path, color: tint.opacity(0.62), width: 1.8, glow: true)
+            }
         }
+    }
+
+    private func drawFlowLayers(_ context: inout GraphicsContext, path: Path, tint: Color,
+                                power: Double, time: TimeInterval) {
+        let unit = max(0, min(1, power))
+        let speed = 46.0 + (24.0 + unit * 78.0)
+        let cycle = 26.0
+        let phase = (time * speed).truncatingRemainder(dividingBy: cycle)
+        // Vệt chính màu của cổng.
+        context.stroke(path, with: .color(tint.opacity(0.26)),
+                       style: StrokeStyle(lineWidth: 7.0, lineCap: .round, dash: [8, cycle - 8], dashPhase: -phase))
+        context.stroke(path, with: .color(tint.opacity(0.96)),
+                       style: StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [8, cycle - 8], dashPhase: -phase))
+        // Vệt xen kẽ đổi màu dần giữa cyan và trắng, tạo cảm giác LED chạy nhiều màu.
+        let breathe = 0.5 + 0.5 * sin(time * 2.1 + Double(path.boundingRect.minX) * 0.01)
+        let accent = Neon.cyan.opacity(0.35 + 0.55 * breathe)
+        context.stroke(path, with: .color(accent),
+                       style: StrokeStyle(lineWidth: 1.7, lineCap: .round,
+                                          dash: [5, cycle - 5], dashPhase: -(phase + 9)))
+        let sparkOpacity = 0.25 + 0.60 * (0.5 + 0.5 * sin(time * 3.4 + 1.3))
+        context.stroke(path, with: .color(Color.white.opacity(sparkOpacity)),
+                       style: StrokeStyle(lineWidth: 1.1, lineCap: .round,
+                                          dash: [2.4, cycle - 2.4], dashPhase: -(phase + 12)))
     }
 }
 
@@ -1284,16 +1343,16 @@ private struct ChargingBars: View {
     let tint: Color
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 8.0, paused: !active)) { timeline in
-            let lit = active
-                ? Int(timeline.date.timeIntervalSinceReferenceDate * 3.0) % 3
-                : -1
+        TimelineView(.animation(paused: !active)) { timeline in
+            let time = timeline.date.timeIntervalSinceReferenceDate
             HStack(spacing: 2.5) {
                 ForEach(0..<3, id: \.self) { index in
+                    let wave = active ? max(0, sin(time * 3.2 - Double(index) * 1.05)) : 0
+                    let level = active ? 0.28 + 0.72 * wave : 0.34
                     Parallelogram()
-                        .fill(tint.opacity(index == lit ? 1.0 : (active ? 0.28 : 0.34)))
+                        .fill(tint.opacity(level))
                         .frame(width: 8, height: 6)
-                        .shadow(color: tint.opacity(index == lit ? 0.9 : 0), radius: 4)
+                        .shadow(color: tint.opacity(active ? 0.35 + 0.55 * wave : 0), radius: 4)
                 }
             }
         }
