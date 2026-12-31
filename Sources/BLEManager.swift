@@ -269,7 +269,7 @@ extension BLEManager: CBPeripheralDelegate {
             guard error == nil else { return }
             if let firmware, !firmware.isEmpty {
                 firmwareVersion = firmware
-                status = "Đã nhận diện CUKTECH MiOT · Firmware \\(firmware)"
+                status = "Đã nhận diện CUKTECH MiOT · Firmware \(firmware)"
             }
             packetCount += 1
             latestPacket = bytes.isEmpty ? "Gói rỗng" : bytes
@@ -278,7 +278,7 @@ extension BLEManager: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         Task { @MainActor in
-            if let error { status = "Lỗi Notify: \\(error.localizedDescription)" }
+            if let error { status = "Lỗi Notify: \(error.localizedDescription)" }
         }
     }
 }
