@@ -234,10 +234,11 @@ final class BLEManager: NSObject, ObservableObject {
     }
 
     private func authenticateAndStart() async {
-        guard !isAuthenticated, let token = CuktechSecrets.loadToken() else {
-            needsToken = true
-            protocolStatus = "Cần token MiOT 12 byte để đọc dữ liệu thật"
-            status = "Đã nhận diện FE95 · Cần cấu hình token MiOT"
+        guard !isAuthenticated else { return }
+        guard let token = CuktechSecrets.loadToken() else {
+            needsToken = false
+            protocolStatus = "Đã kết nối BLE · Chức năng MiOT nâng cao đang khóa vì chưa xác thực"
+            status = "Đã kết nối CUKTECH · Không cần nhập token để dùng màn hình BLE"
             return
         }
         guard characteristic("0010") != nil, characteristic("0019") != nil,
@@ -664,9 +665,12 @@ extension BLEManager: CBPeripheralDelegate {
                 subscribe("001B")
                 subscribe("001A")
                 subscribe("0019")
-                status = "Đã thấy kênh MiOT · Đang chuẩn bị xác thực"
-                if CuktechSecrets.loadToken() == nil { needsToken = true }
-                else {
+                if CuktechSecrets.loadToken() == nil {
+                    needsToken = false
+                    protocolStatus = "BLE đã kết nối · Dữ liệu và điều khiển nâng cao cần xác thực MiOT"
+                    status = "Đã kết nối CUKTECH · Bỏ qua bước nhập token"
+                } else {
+                    status = "Đã thấy kênh MiOT · Đang chuẩn bị xác thực"
                     // Wait briefly for CCCD subscriptions to settle before starting the handshake.
                     Task { try? await Task.sleep(for: .milliseconds(500)); await authenticateAndStart() }
                 }
