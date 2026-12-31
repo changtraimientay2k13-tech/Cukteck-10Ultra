@@ -1,0 +1,18 @@
+name: CUKTECH10ULTRA
+options:
+  bundleIdPrefix: com.cuktech
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  CUKTECH10ULTRA:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cuktech.powercontrol
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "Bluetooth dùng để tìm và kết nối củ sạc CUKTECH."
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
