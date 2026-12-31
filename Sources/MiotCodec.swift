@@ -40,6 +40,9 @@ struct MiotPropertyFrame {
 }
 
 enum CuktechMiot {
+    static func uuid(_ short: String) -> String {
+        String(format: "000000%@-0000-1000-8000-00805F9B34FB", short).lowercased()
+    }
     static let serviceUUID = CBUUID(string: "FE95")
     static let firmwareUUID = CBUUID(string: "00000004-0000-1000-8000-00805F9B34FB")
     static let deviceInfoUUID = CBUUID(string: "0000001C-0000-1000-8000-00805F9B34FB")
