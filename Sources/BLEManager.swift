@@ -53,6 +53,7 @@ final class BLEManager: NSObject, ObservableObject {
     private var deviceCounterHigh: UInt32 = 0
     private var lastDeviceCounterLow: UInt16 = 0
     private var miotSequence: UInt8 = 1
+    private var commandInFlight = false
     private var propertyWaiters: [UInt16: CheckedContinuation<UInt32?, Never>] = [:]
     private var pendingPropertyValues: [UInt16: UInt32] = [:]
 
@@ -140,6 +141,8 @@ final class BLEManager: NSObject, ObservableObject {
         resetSession()
         beginConnection(to: peripheral)
     }
+
+    func requestTokenUpdate() { needsToken = true }
 
     func reconnectSaved() {
         userRequestedDisconnect = false
@@ -385,17 +388,20 @@ final class BLEManager: NSObject, ObservableObject {
 
     private func getProperty(_ piid: UInt16) async -> UInt32? {
         guard isAuthenticated, let keys = sessionKeys else { return nil }
+        while commandInFlight { try? await Task.sleep(for: .milliseconds(40)) }
+        commandInFlight = true
+        defer { commandInFlight = false }
         let sequence = miotSequence
         miotSequence &+= 1
         let frame = buildMiotFrame(sequence: sequence, piid: piid, value: nil)
         do {
             let counter = sendCounter
             let encrypted = try keys.encrypt(frame, counter: counter)
-            sendCounter &+= 1
             let counterPrefix = Data([UInt8(counter & 0xff), UInt8((counter >> 8) & 0xff)])
             try write("001A", Data([0x00, 0x00, 0x00, 0x00, 0x01, 0x00]))
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x01]) else { return nil }
             try write("001A", Data([0x01, 0x00]) + counterPrefix + encrypted)
+            sendCounter &+= 1
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return nil }
             if let value = pendingPropertyValues.removeValue(forKey: piid) { return value }
             return await withCheckedContinuation { continuation in
@@ -413,17 +419,20 @@ final class BLEManager: NSObject, ObservableObject {
 
     private func setProperty(_ piid: UInt16, value: UInt32) async -> Bool {
         guard isAuthenticated, let keys = sessionKeys else { return false }
+        while commandInFlight { try? await Task.sleep(for: .milliseconds(40)) }
+        commandInFlight = true
+        defer { commandInFlight = false }
         let sequence = miotSequence
         miotSequence &+= 1
         let frame = buildMiotFrame(sequence: sequence, piid: piid, value: value)
         do {
             let counter = sendCounter
             let encrypted = try keys.encrypt(frame, counter: counter)
-            sendCounter &+= 1
             let counterPrefix = Data([UInt8(counter & 0xff), UInt8((counter >> 8) & 0xff)])
             try write("001A", Data([0x00, 0x00, 0x00, 0x00, 0x01, 0x00]))
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x01]) else { return false }
             try write("001A", Data([0x01, 0x00]) + counterPrefix + encrypted)
+            sendCounter &+= 1
             guard await waitNotification("cmd_send", timeout: 4) == Data([0x00, 0x00, 0x01, 0x00]) else { return false }
             // Do not treat the transport ACK as proof of a successful setting.
             return true
