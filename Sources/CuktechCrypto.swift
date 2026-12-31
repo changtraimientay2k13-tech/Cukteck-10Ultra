@@ -178,6 +178,7 @@ enum AESCCM {
     private static func aesBlock(_ block: Data, key: Data) throws -> Data {
         guard block.count == 16, key.count == 16 else { throw CuktechCryptoError.invalidFrame }
         var output = Data(count: 16)
+        let outputCount = 16
         var moved: size_t = 0
         let status = output.withUnsafeMutableBytes { outBuffer in
             block.withUnsafeBytes { inputBuffer in
@@ -185,7 +186,7 @@ enum AESCCM {
                     CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES),
                             CCOptions(kCCOptionECBMode), keyBuffer.baseAddress, key.count,
                             nil, inputBuffer.baseAddress, block.count,
-                            outBuffer.baseAddress, output.count, &moved)
+                            outBuffer.baseAddress, outputCount, &moved)
                 }
             }
         }
