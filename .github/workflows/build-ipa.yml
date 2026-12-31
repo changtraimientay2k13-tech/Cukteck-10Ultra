@@ -2,6 +2,8 @@ name: Build CUKTECH iOS
 on:
   workflow_dispatch:
   push:
+    branches: [main, feature/xiaomi-cloud-multiuser]
+  pull_request:
     branches: [main]
     paths:
       - "Sources/**"
