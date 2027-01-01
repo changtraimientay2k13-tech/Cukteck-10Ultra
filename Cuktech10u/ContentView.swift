@@ -59,7 +59,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Image(systemName: "bolt.fill").foregroundColor(.yellow)
-                    Text("TRI BUI CUKTECH 10").font(.headline).foregroundColor(.white)
+                    Text("CUKTECH10U").font(.headline).foregroundColor(.white)
                 }
                 Link("Hỗ trợ liên hệ: 0977.06.46.47",
                      destination: URL(string: "tel:0977064647")!)

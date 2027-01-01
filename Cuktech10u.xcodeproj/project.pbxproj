@@ -43,18 +43,18 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000033 /* Sources */,
-				AA0000000000000000000031 /* TriBuiCuktech */,
+				AA0000000000000000000031 /* Cuktech10u */,
 				AA0000000000000000000032 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		AA0000000000000000000031 /* TriBuiCuktech */ = {
+		AA0000000000000000000031 /* Cuktech10u */ = {
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000007 /* Assets.xcassets */,
 				AA0000000000000000000008 /* Info.plist */,
 			);
-			path = TriBuiCuktech;
+			path = Cuktech10u;
 			sourceTree = "<group>";
 		};
 		AA0000000000000000000032 /* Products */ = {
@@ -113,7 +113,7 @@
 					};
 				};
 			};
-			buildConfigurationList = AA0000000000000000000090 /* Build configuration list for PBXProject "TriBuiCuktech" */;
+			buildConfigurationList = AA0000000000000000000090 /* Build configuration list for PBXProject "Cuktech10u" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = vi;
 			hasScannedForEncodings = 0;
@@ -186,7 +186,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = TriBuiCuktech/Info.plist;
+				INFOPLIST_FILE = Cuktech10u/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				SDKROOT = iphoneos;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -208,7 +208,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = TriBuiCuktech/Info.plist;
+				INFOPLIST_FILE = Cuktech10u/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				SDKROOT = iphoneos;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -226,7 +226,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		AA0000000000000000000090 /* Build configuration list for PBXProject "TriBuiCuktech" */ = {
+		AA0000000000000000000090 /* Build configuration list for PBXProject "Cuktech10u" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				AA00000000000000000000A0 /* Debug */,

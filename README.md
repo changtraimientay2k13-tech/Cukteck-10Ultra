@@ -1,4 +1,4 @@
-# Tri Bui Cuktech 10 Ultra — iPhone 1.0
+# Cuktech10u — iPhone 1.0
 
 Bản iOS (SwiftUI + CoreBluetooth) làm theo app Android 3.9: 100% tiếng Việt,
 4 cổng màu 2 trên 2 dưới, tổng công suất, 4 ô chế độ sạc bằng nhau,
@@ -21,13 +21,13 @@ IPA chưa ký không cài trực tiếp được.
 
 ## Cách ra file IPA
 
-1. **Có máy Mac:** mở `TriBuiCuktech.xcodeproj` bằng Xcode, chọn team
+1. **Có máy Mac:** mở `Cuktech10u.xcodeproj` bằng Xcode, chọn team
    Apple ID của anh ở Signing & Capabilities, cắm iPhone, bấm Run.
    Apple ID miễn phí cài được nhưng app hết hạn sau 7 ngày;
    Apple Developer (99 USD/năm) thì lâu hơn/TestFlight.
 2. **Không có Mac:** đưa thư mục này lên GitHub, workflow
    `.github/workflows/build-ipa.yml` sẽ build trên máy Mac của GitHub
-   và cho tải `Tri-Bui-Cuktech-10-Ultra-iPhone-1.0-unsigned.ipa`.
+   và cho tải `Cuktech10u-iPhone-1.0-unsigned.ipa`.
    File này chưa ký: dùng AltStore hoặc Sideloadly trên máy tính
    ký bằng Apple ID của anh rồi cài lên iPhone (miễn phí hết hạn 7 ngày,
    phải ký lại; AltStore tự gia hạn khi cùng Wi-Fi).

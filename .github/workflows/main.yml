@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
 
 env:
-  PROJECT: TriBuiCuktech.xcodeproj
+  PROJECT: Cuktech10u.xcodeproj
   SCHEME: CUKTECH10ULTRA
   CONFIGURATION: Release
   BUNDLE_ID: com.anh.cuktech10ultra.ios
-  ARCHIVE_PATH: build/TriBuiCuktech.xcarchive
+  ARCHIVE_PATH: build/Cuktech10u.xcarchive
   EXPORT_PATH: build/export
 
 jobs:
@@ -26,9 +26,9 @@ jobs:
           set -euo pipefail
           test -f "$PROJECT/project.pbxproj"
           test -f "$PROJECT/xcshareddata/xcschemes/$SCHEME.xcscheme"
-          test -f "TriBuiCuktech/Info.plist"
-          test -f "TriBuiCuktech/Assets.xcassets/AppIcon.appiconset/Contents.json"
-          test -f "TriBuiCuktech/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png"
+          test -f "Cuktech10u/Info.plist"
+          test -f "Cuktech10u/Assets.xcassets/AppIcon.appiconset/Contents.json"
+          test -f "Cuktech10u/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png"
 
       - name: List project and schemes
         run: xcodebuild -list -project "$PROJECT"
@@ -177,8 +177,8 @@ jobs:
           test -d "$APP_PATH"
           mkdir -p "$EXPORT_PATH/Payload"
           cp -R "$APP_PATH" "$EXPORT_PATH/Payload/"
-          (cd "$EXPORT_PATH" && zip -qry "$RUNNER_TEMP/Tri-Bui-Cuktech-10-Ultra-unsigned.ipa" Payload)
-          mv "$RUNNER_TEMP/Tri-Bui-Cuktech-10-Ultra-unsigned.ipa" "$EXPORT_PATH/"
+          (cd "$EXPORT_PATH" && zip -qry "$RUNNER_TEMP/Cuktech10u-unsigned.ipa" Payload)
+          mv "$RUNNER_TEMP/Cuktech10u-unsigned.ipa" "$EXPORT_PATH/"
           rm -rf "$EXPORT_PATH/Payload"
           ls -la "$EXPORT_PATH"
 
@@ -186,7 +186,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: TriBuiCuktech-ipa
+          name: Cuktech10u-ipa
           path: build/export/*.ipa
           if-no-files-found: error
           retention-days: 14
