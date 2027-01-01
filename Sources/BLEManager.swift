@@ -106,7 +106,9 @@ final class BLEManager: NSObject, ObservableObject {
         } else {
             devices.removeAll()
             isScanning = true
-            central.scanForPeripherals(withServices: nil)
+            // Quét kèm gói trùng lặp: củ sạc quảng bá nhiều gói khác nhau, phải gom đủ mới nhận ra nó.
+            central.scanForPeripherals(withServices: nil,
+                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
             status = "Đang tìm lại CUKTECH đã lưu…"
         }
     }
@@ -131,7 +133,10 @@ final class BLEManager: NSObject, ObservableObject {
         devices.removeAll()
         isScanning = true
         status = "Đang tìm CUKTECH 10 Ultra…"
-        central.scanForPeripherals(withServices: nil)
+        // Quét kèm gói trùng lặp: củ sạc quảng bá nhiều gói khác nhau (tên ngẫu nhiên, dữ liệu MiBeacon),
+        // chỉ khi gom đủ các gói mới nhận ra củ sạc và đặt đúng tên CUKTECH 10 Ultra.
+        central.scanForPeripherals(withServices: nil,
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
             guard let self, self.isScanning else { return }
@@ -730,13 +735,16 @@ extension BLEManager: CBCentralManagerDelegate {
         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data]
         let beacon = serviceData?[CuktechMiot.serviceUUID]
-        let isCharger = beacon.flatMap { Self.productId(fromBeacon: $0) } == 0x660E
         let advertisedName = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+        let lowerName = (advertisedName ?? "").lowercased()
+        let nameLooksLikeCharger = lowerName.contains("cuktech") || lowerName.contains("njcuk") || lowerName.contains("ad1204")
+        let isCharger = beacon.flatMap { Self.productId(fromBeacon: $0) } == 0x660E || nameLooksLikeCharger
         let name: String
-        if let advertisedName, !advertisedName.isEmpty {
-            name = advertisedName
-        } else if isCharger {
+        if isCharger {
+            // Củ sạc có thể quảng bá tên ngẫu nhiên kiểu MiBeacon nên luôn đặt tên dễ nhận ra.
             name = "CUKTECH 10 Ultra"
+        } else if let advertisedName, !advertisedName.isEmpty {
+            name = advertisedName
         } else {
             name = "Thiết bị BLE"
         }
@@ -750,8 +758,14 @@ extension BLEManager: CBCentralManagerDelegate {
                 beginConnection(to: peripheral)
                 return
             }
-            if let index = devices.firstIndex(where: { $0.id == item.id }) { devices[index] = item }
-            else { devices.append(item) }
+            if let index = devices.firstIndex(where: { $0.id == item.id }) {
+                let old = devices[index]
+                // Bỏ qua gói quảng bá không mang thông tin mới để danh sách khỏi nhấp nháy.
+                if old.name == item.name && old.isCharger == item.isCharger && abs(old.rssi - item.rssi) < 4 { return }
+                devices[index] = item
+            } else {
+                devices.append(item)
+            }
             devices.sort { first, second in
                 let firstRank = discoveryRank(first)
                 let secondRank = discoveryRank(second)
@@ -784,7 +798,8 @@ extension BLEManager: CBCentralManagerDelegate {
             isConnecting = false
             connectedPeripheral = peripheral
             peripheral.delegate = self
-            connectedName = peripheral.name ?? "CUKTECH 10 Ultra"
+            let known = devices.first(where: { $0.id == peripheral.identifier })
+            connectedName = known?.isCharger == true ? "CUKTECH 10 Ultra" : (peripheral.name ?? "CUKTECH 10 Ultra")
             status = isAutomaticReconnect ? "Đã tự kết nối · Đang xác minh…" : "Đã kết nối · Đang xác minh…"
             isAutomaticReconnect = false
             peripheral.discoverServices(nil)
