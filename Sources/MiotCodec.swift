@@ -13,9 +13,14 @@ struct CuktechPortReading: Identifiable, Equatable {
     var watts: Double { (currentAmps * voltageVolts * 10).rounded(.toNearestOrEven) / 10 }
     var isActive: Bool { state != 0 || currentAmps > 0 || voltageVolts > 0 }
     static func decode(_ bytes: [UInt8], port: Int) -> CuktechPortReading? {
-        guard (1...4).contains(port), bytes.count >= 4 else { return nil }
-        return CuktechPortReading(index: port, state: bytes[0], hardwareCode: bytes[1],
-            currentAmps: Double(bytes[2]) / 10.0, voltageVolts: Double(bytes[3]) / 10.0)
+        guard (1...4).contains(port), bytes.count >= 3 else { return nil }
+        if bytes.count >= 4 {
+            return CuktechPortReading(index: port, state: bytes[0], hardwareCode: bytes[1],
+                currentAmps: Double(bytes[2]) / 10.0, voltageVolts: Double(bytes[3]) / 10.0)
+        }
+        // Một số firmware trả gói 3 byte cho cổng (thiếu byte mã cứng): trạng thái, dòng, áp.
+        return CuktechPortReading(index: port, state: bytes[0], hardwareCode: 0,
+            currentAmps: Double(bytes[1]) / 10.0, voltageVolts: Double(bytes[2]) / 10.0)
     }
 }
 

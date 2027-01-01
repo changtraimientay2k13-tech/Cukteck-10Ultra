@@ -379,8 +379,7 @@ struct DashboardView: View {
     private var portFlows: [Int: Double] {
         var result: [Int: Double] = [:]
         for port in 1...4 {
-            let enabled = (ble.portMask.map { ($0 & UInt32(1 << (port - 1))) != 0 }) ?? true
-            guard enabled, let reading = ble.portReadings[port],
+            guard let reading = ble.portReadings[port],
                   reading.isActive, reading.currentAmps > 0.05, reading.watts > 0.1 else { continue }
             result[port] = min(max(reading.watts / 100.0, 0.15), 1.0)
         }
@@ -390,9 +389,12 @@ struct DashboardView: View {
     private func portCard(_ port: Int) -> some View {
         let tint = portTint(port)
         let reading = ble.portReadings[port]
-        let enabled = (ble.portMask.map { ($0 & UInt32(1 << (port - 1))) != 0 }) ?? false
+        let maskEnabled = (ble.portMask.map { ($0 & UInt32(1 << (port - 1))) != 0 }) ?? false
         let readingActive = reading?.isActive ?? false
-        let charging = enabled && readingActive && (reading?.currentAmps ?? 0) > 0.05 && (reading?.watts ?? 0) > 0.1
+        // Cổng đang có dòng ra thì luôn hiển thị thông số, kể cả khi bit trong mặt nạ cổng chưa bật
+        // (cổng A có thể báo nguồn mà không nằm trong mặt nạ điều khiển).
+        let charging = readingActive && (reading?.currentAmps ?? 0) > 0.05 && (reading?.watts ?? 0) > 0.1
+        let enabled = maskEnabled || charging
         let watts = charging ? (reading?.watts ?? 0) : 0
         let live = ble.isAuthenticated
         let isLeftColumn = port == 1 || port == 3
@@ -1215,36 +1217,43 @@ private struct PortRoutingCanvas: View {
             let power = flows[run.port] ?? 0
             if power > 0 {
                 // Có dòng điện qua nhánh: nền sáng hơn và các vệt LED chạy dọc dây,
-                // đổi màu nhẹ nhàng như đèn ROG. Dòng càng lớn chạy càng nhanh.
+                // đổi màu liên tục kiểu đèn ROG. Dòng càng lớn chạy càng nhanh.
                 strokeNeon(&context, path: path, color: tint.opacity(0.55), width: 1.8, glow: true)
-                drawFlowLayers(&context, path: path, tint: tint, power: power, time: time)
+                drawFlowLayers(&context, path: path, power: power, time: time)
             } else {
                 strokeNeon(&context, path: path, color: tint.opacity(0.62), width: 1.8, glow: true)
             }
         }
     }
 
-    private func drawFlowLayers(_ context: inout GraphicsContext, path: Path, tint: Color,
+    private func drawFlowLayers(_ context: inout GraphicsContext, path: Path,
                                 power: Double, time: TimeInterval) {
         let unit = max(0, min(1, power))
         let speed = 46.0 + (24.0 + unit * 78.0)
         let cycle = 26.0
         let phase = (time * speed).truncatingRemainder(dividingBy: cycle)
-        // Vệt chính màu của cổng.
-        context.stroke(path, with: .color(tint.opacity(0.26)),
+        // Mỗi nhánh lệch pha màu một chút để bốn dây không đổi màu giống hệt nhau.
+        let hueBase = Double(path.boundingRect.minX + path.boundingRect.minY) * 0.004
+        // Vệt chính: màu hue xoay vòng liên tục.
+        context.stroke(path, with: .color(spectrumColor(time, offset: hueBase, opacity: 0.30)),
                        style: StrokeStyle(lineWidth: 7.0, lineCap: .round, dash: [8, cycle - 8], dashPhase: -phase))
-        context.stroke(path, with: .color(tint.opacity(0.96)),
+        context.stroke(path, with: .color(spectrumColor(time, offset: hueBase, opacity: 0.97)),
                        style: StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [8, cycle - 8], dashPhase: -phase))
-        // Vệt xen kẽ đổi màu dần giữa cyan và trắng, tạo cảm giác LED chạy nhiều màu.
-        let breathe = 0.5 + 0.5 * sin(time * 2.1 + Double(path.boundingRect.minX) * 0.01)
-        let accent = Neon.cyan.opacity(0.35 + 0.55 * breathe)
-        context.stroke(path, with: .color(accent),
+        // Vệt xen kẽ lệch màu 1/3 vòng và lệch vị trí, nối đuôi nhau như dải RGB.
+        context.stroke(path, with: .color(spectrumColor(time, offset: hueBase + 0.33, opacity: 0.88)),
                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round,
                                           dash: [5, cycle - 5], dashPhase: -(phase + 9)))
         let sparkOpacity = 0.25 + 0.60 * (0.5 + 0.5 * sin(time * 3.4 + 1.3))
         context.stroke(path, with: .color(Color.white.opacity(sparkOpacity)),
                        style: StrokeStyle(lineWidth: 1.1, lineCap: .round,
                                           dash: [2.4, cycle - 2.4], dashPhase: -(phase + 12)))
+    }
+
+    /// Màu chạy vòng quanh bảng màu theo thời gian (đèn LED RGB kiểu ROG).
+    private func spectrumColor(_ time: TimeInterval, offset: Double, opacity: Double) -> Color {
+        var hue = (time * 0.22 + offset).truncatingRemainder(dividingBy: 1)
+        if hue < 0 { hue += 1 }
+        return Color(hue: hue, saturation: 0.95, brightness: 1.0).opacity(opacity)
     }
 }
 

@@ -584,11 +584,17 @@ final class BLEManager: NSObject, ObservableObject {
             if opcode == 0x03 {
                 guard plain.count >= 13 else { return }
                 let length = Int(plain[11])
-                guard length > 0, plain.count >= 13 + length else { return }
-                valueBytes = Data(plain[13..<(13 + length)])
+                if length > 0, plain.count >= 13 + length {
+                    valueBytes = Data(plain[13..<(13 + length)])
+                } else if plain.count > 13 {
+                    // Khung thiếu so với độ dài khai báo: vẫn lấy phần giá trị còn lại.
+                    valueBytes = Data(plain[13..<plain.count])
+                } else {
+                    return
+                }
             } else if opcode == 0x04 {
-                if plain.count >= 11, Int(plain[9]) > 0, plain.count == 11 + Int(plain[9]) {
-                    valueBytes = Data(plain[11..<plain.count])
+                if plain.count >= 11, Int(plain[9]) > 0, plain.count >= 11 + Int(plain[9]) {
+                    valueBytes = Data(plain[11..<(11 + Int(plain[9]))])
                 } else if plain.count >= 13, Int(plain[11]) > 0, plain.count >= 13 + Int(plain[11]) {
                     valueBytes = Data(plain[13..<(13 + Int(plain[11]))])
                 } else {
