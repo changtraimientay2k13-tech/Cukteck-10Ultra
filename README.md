@@ -25,9 +25,9 @@ IPA chưa ký không cài trực tiếp được.
    Apple ID của anh ở Signing & Capabilities, cắm iPhone, bấm Run.
    Apple ID miễn phí cài được nhưng app hết hạn sau 7 ngày;
    Apple Developer (99 USD/năm) thì lâu hơn/TestFlight.
-2. **Không có Mac:** đưa thư mục này lên GitHub, workflow
-   `.github/workflows/build-ipa.yml` sẽ build trên máy Mac của GitHub
-   và cho tải `Cuktech10u-iPhone-1.0-unsigned.ipa`.
+2. **Không có Mac:** đưa thư mục này lên GitHub rồi chạy workflow
+   `.github/workflows/main.yml` (hoặc đẩy tag `v*`): nó build trên máy Mac
+   của GitHub và tự tạo Release kèm file `Cuktech10u-unsigned.ipa` để tải về.
    File này chưa ký: dùng AltStore hoặc Sideloadly trên máy tính
    ký bằng Apple ID của anh rồi cài lên iPhone (miễn phí hết hạn 7 ngày,
    phải ký lại; AltStore tự gia hạn khi cùng Wi-Fi).
