@@ -1659,7 +1659,7 @@ private struct PortTimerSheet: View {
 
 // MARK: - Đăng nhập Xiaomi bằng mã QR
 
-private struct XiaomiLoginSheet: View {
+struct XiaomiLoginSheet: View {
     @ObservedObject var client: XiaomiCloudClient
     let onToken: (String, String) -> Void
 
