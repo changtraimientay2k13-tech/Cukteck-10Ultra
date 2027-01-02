@@ -53,6 +53,8 @@ struct DashboardView: View {
     @State private var showXiaomiLogin = false
     @State private var showAlert = false
     @State private var alertText = ""
+    @State private var showOvernight = false
+    @State private var boost = false
     @State private var wattHistory: [Int: [Double]] = [:]
 
     private let modes: [ChargeMode] = [
@@ -104,13 +106,21 @@ struct DashboardView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $showOvernight) {
+            OvernightSheet()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
         .alert("CUKTECH 10 ULTRA", isPresented: $showAlert) {
             Button("Đóng", role: .cancel) {}
         } message: {
             Text(alertText)
         }
         .onChange(of: ble.selectedScene) { value in
-            if let value { selectedScene = value }
+            if let value {
+                selectedScene = value
+                boost = value == 3
+            }
         }
         .onChange(of: ble.screenTimeout) { value in
             if let value { screenTimeout = value }
@@ -590,7 +600,7 @@ struct DashboardView: View {
     // MARK: Chế độ sạc
 
     private var modesPanel: some View {
-        NeonPanel("CHẾ ĐỘ SẠC") {
+        NeonPanel("CHẾ ĐỘ SẠC", headerTrailing: AnyView(overnightChip)) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
                       spacing: 6) {
                 ForEach(modes) { mode in
@@ -598,6 +608,25 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+
+    private var overnightChip: some View {
+        Button { showOvernight = true } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "moon.stars.fill")
+                    .font(.system(size: 8, weight: .bold))
+                Text("QUA ĐÊM")
+                    .font(.system(size: 8, weight: .black, design: .rounded))
+                    .tracking(0.4)
+            }
+            .foregroundStyle(Neon.magenta)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Neon.magenta.opacity(0.16)))
+            .overlay(Capsule().stroke(Neon.magenta.opacity(0.75), lineWidth: 1))
+            .shadow(color: Neon.magenta.opacity(0.35), radius: 5)
+        }
+        .buttonStyle(.plain)
     }
 
     private func modeCard(_ mode: ChargeMode) -> some View {
@@ -694,6 +723,9 @@ struct DashboardView: View {
                         setBoolSetting(0x0F, value: !(ble.usbALowCurrent ?? false),
                                        failure: "Không xác minh được cài đặt sạc nhỏ giọt cổng A.")
                     }
+                    toggleItem(title: "BOOST", isOn: boost) {
+                        toggleBoost()
+                    }
                     Spacer(minLength: 0)
                     temperatureBadge
                 }
@@ -769,6 +801,20 @@ struct DashboardView: View {
         Task { @MainActor in
             if !(await ble.setBool(piid, value: value)) {
                 alertText = failure
+                showAlert = true
+            }
+        }
+    }
+
+    /// BOOST đặt củ sạc sang chế độ MAX PORT (3), tắt BOOST trả về AI AUTO (1).
+    private func toggleBoost() {
+        let target: UInt8 = boost ? 1 : 3
+        Task { @MainActor in
+            if await ble.setScene(target) {
+                boost = target == 3
+                selectedScene = target
+            } else {
+                alertText = "Không xác minh được chế độ BOOST trên củ sạc."
                 showAlert = true
             }
         }
@@ -1261,10 +1307,12 @@ private struct PortRoutingCanvas: View {
 
 private struct NeonPanel<Content: View>: View {
     let title: String
+    var headerTrailing: AnyView? = nil
     let content: Content
 
-    init(_ title: String, @ViewBuilder content: () -> Content) {
+    init(_ title: String, headerTrailing: AnyView? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.headerTrailing = headerTrailing
         self.content = content()
     }
 
@@ -1279,6 +1327,9 @@ private struct NeonPanel<Content: View>: View {
                     .lineLimit(1)
                 StripeAccent()
                 Spacer(minLength: 0)
+                if let headerTrailing {
+                    headerTrailing
+                }
             }
             .frame(height: 14)
             content
@@ -1685,5 +1736,386 @@ private struct XiaomiLoginSheet: View {
             client.cancel()
             client.onToken = nil
         }
+    }
+}
+
+
+
+// MARK: - Sạc qua đêm
+
+/// Qua đêm chia giai đoạn theo giờ thức dậy: còn trên 6 giờ là Sạc, 3–6 giờ
+/// là Ổn định, dưới 3 giờ là Nhỏ giọt, tới giờ thức thì ngắt hết cổng.
+/// Khi đã xác thực MiOT, mỗi giai đoạn được gửi xuống củ sạc: chế độ sạc
+/// (PIID 5), sạc nhỏ giọt cổng A (PIID 0x0F) và hẹn tắt từng cổng (PIID 9–12).
+private struct OvernightSheet: View {
+    @EnvironmentObject private var ble: BLEManager
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("cuktech.overnight.wake") private var storedWake: Int = 6 * 60
+    @AppStorage("cuktech.overnight.ai") private var storedAI: Bool = true
+
+    @State private var wakeMinutes: Int = 6 * 60
+    @State private var aiEnabled: Bool = true
+    @State private var nowMinutes: Int = 0
+    @State private var nightEnded: Bool = false
+    @State private var lastStage: Int?
+    @State private var message: String?
+
+    private let stages = ["Sạc", "Ổn định", "Nhỏ giọt", "Ngắt"]
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.02, green: 0.05, blue: 0.09), Neon.background],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+            ScrollView {
+                VStack(spacing: 12) {
+                    topBar
+                    heroPanel
+                    planPanel
+                    devicePanel
+                }
+                .padding(16)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            wakeMinutes = storedWake
+            aiEnabled = storedAI
+            nowMinutes = Self.currentMinutes()
+            Task { @MainActor in await applyStage(force: true) }
+        }
+        .onReceive(ticker) { _ in tick() }
+        .onDisappear {
+            lastStage = nil
+            Task { @MainActor in await restoreNormal() }
+        }
+    }
+
+    // MARK: Giao diện
+
+    private var topBar: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Image(systemName: "moon.stars.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Neon.magenta)
+                    Text("SẠC QUA ĐÊM")
+                        .font(.system(size: 15, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+                Text("AI giảm tải theo giai đoạn tới giờ thức dậy")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            Spacer()
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var heroPanel: some View {
+        NeonPanel("CÒN LẠI TỚI GIỜ THỨC") {
+            VStack(spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(nightEnded ? "Đã ngắt" : remainingText())
+                        .font(.system(size: 32, weight: .black, design: .rounded))
+                        .foregroundStyle(Neon.cyan)
+                        .shadow(color: Neon.cyan.opacity(0.5), radius: 8)
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(stages[stageIndex].uppercased())
+                            .font(.system(size: 12, weight: .black, design: .rounded))
+                            .foregroundStyle(stageColor)
+                        Text(stageDetail)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                }
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("AI QUA ĐÊM")
+                            .font(.system(size: 10, weight: .black, design: .rounded))
+                            .foregroundStyle(Neon.cyan)
+                        Text(aiEnabled ? "Giảm tải theo giai đoạn" : "Đang tắt — sạc bình thường")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    Spacer(minLength: 4)
+                    NeonSwitch(isOn: aiEnabled, tint: Neon.cyan, disabled: false) {
+                        aiEnabled.toggle()
+                        storedAI = aiEnabled
+                        lastStage = nil
+                        Task { @MainActor in await applyStage(force: true) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var planPanel: some View {
+        NeonPanel("LỘ TRÌNH QUA ĐÊM") {
+            VStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    ForEach(0..<4, id: \.self) { index in
+                        VStack(spacing: 5) {
+                            Circle()
+                                .fill(index < stageIndex ? Neon.green.opacity(0.85)
+                                      : index == stageIndex ? Neon.cyan : Color.white.opacity(0.16))
+                                .frame(width: 11, height: 11)
+                                .shadow(color: index == stageIndex ? Neon.cyan : .clear, radius: 6)
+                            Text(stages[index])
+                                .font(.system(size: 9, weight: index == stageIndex ? .black : .semibold))
+                                .foregroundStyle(index == stageIndex ? Neon.cyan : .white.opacity(0.55))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Text("Thức dậy lúc")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer(minLength: 4)
+                    Button { adjustWake(-30) } label: {
+                        Image(systemName: "minus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Neon.cyan)
+                            .frame(width: 28, height: 28)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Neon.cyan.opacity(0.4), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    Text(clockText(wakeMinutes))
+                        .font(.system(size: 14, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 52)
+                    Button { adjustWake(30) } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Neon.cyan)
+                            .frame(width: 28, height: 28)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Neon.cyan.opacity(0.4), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                if nightEnded {
+                    Button { restart() } label: {
+                        Text("BẮT ĐẦU LẠI")
+                            .font(.system(size: 11, weight: .black, design: .rounded))
+                            .foregroundStyle(Neon.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(LinearGradient(colors: [Neon.cyan, Neon.green],
+                                                                      startPoint: .leading, endPoint: .trailing)))
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let message {
+                    Text(message)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Neon.amber)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var devicePanel: some View {
+        NeonPanel("THIẾT LẬP ĐÃ GỬI XUỐNG CỦ SẠC") {
+            VStack(alignment: .leading, spacing: 6) {
+                if ble.isAuthenticated {
+                    infoRow("Chế độ sạc", sceneName(ble.selectedScene))
+                    infoRow("Nhỏ giọt cổng A", (ble.usbALowCurrent ?? false) ? "Bật" : "Tắt")
+                    infoRow("Hẹn tắt", countdownText())
+                } else {
+                    Text("Chưa xác thực MiOT — màn này chỉ tính theo đồng hồ, chưa gửi lệnh xuống củ sạc.")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Neon.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func infoRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.65))
+            Spacer()
+            Text(value)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Neon.cyan)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+
+    // MARK: Tính toán
+
+    private static func currentMinutes() -> Int {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+    }
+
+    private func remaining() -> Int {
+        ((wakeMinutes - nowMinutes) % 1440 + 1440) % 1440
+    }
+
+    private var stageIndex: Int {
+        if nightEnded { return 3 }
+        let value = remaining()
+        if value == 0 { return 3 }
+        if value > 360 { return 0 }
+        if value > 180 { return 1 }
+        return 2
+    }
+
+    private var stageColor: Color {
+        switch stageIndex {
+        case 0: return Neon.green
+        case 1: return Neon.amber
+        case 2: return Neon.cyan
+        default: return Color.white.opacity(0.7)
+        }
+    }
+
+    private var stageDetail: String {
+        switch stageIndex {
+        case 0: return "Sạc nhanh 5V"
+        case 1: return "Giữ ổn định 5V"
+        case 2: return "Nhỏ giọt 5V"
+        default: return "Đã ngắt sạc"
+        }
+    }
+
+    private func remainingText() -> String {
+        let value = remaining()
+        return String(format: "%dh%02d", value / 60, value % 60)
+    }
+
+    private func clockText(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", minutes / 60, minutes % 60)
+    }
+
+    private func sceneName(_ scene: UInt8?) -> String {
+        switch scene {
+        case 1: return "AI AUTO"
+        case 2: return "APPLE FOCUS"
+        case 3: return "MAX PORT"
+        case 4: return "BALANCED"
+        default: return "—"
+        }
+    }
+
+    private func countdownText() -> String {
+        let parts = (1...4).compactMap { port -> String? in
+            guard let value = ble.portCountdowns[port], value > 0 else { return nil }
+            return "\(portLabel(port)) \(value)p"
+        }
+        return parts.isEmpty ? "Chưa đặt" : parts.joined(separator: " · ")
+    }
+
+    private func isPortEnabled(_ port: Int) -> Bool {
+        guard let mask = ble.portMask else { return false }
+        return (mask & UInt32(1 << (port - 1))) != 0
+    }
+
+    // MARK: Điều khiển
+
+    private func tick() {
+        nowMinutes = Self.currentMinutes()
+        if !nightEnded && remaining() == 0 {
+            nightEnded = true
+            Task { @MainActor in await endNight() }
+            return
+        }
+        Task { @MainActor in await applyStage(force: false) }
+    }
+
+    private func adjustWake(_ delta: Int) {
+        wakeMinutes = ((wakeMinutes + delta) % 1440 + 1440) % 1440
+        storedWake = wakeMinutes
+        lastStage = nil
+        Task { @MainActor in await applyStage(force: true) }
+    }
+
+    private func restart() {
+        nightEnded = false
+        lastStage = nil
+        message = nil
+        let next = (Self.currentMinutes() + 8 * 60) % 1440
+        wakeMinutes = next
+        storedWake = next
+        Task { @MainActor in
+            if ble.isAuthenticated {
+                for port in 1...4 where !isPortEnabled(port) {
+                    _ = await ble.setPort(port, enabled: true)
+                }
+            }
+            await applyStage(force: true)
+        }
+    }
+
+    @MainActor
+    private func applyStage(force: Bool) async {
+        guard ble.isAuthenticated else {
+            lastStage = nil
+            return
+        }
+        let index = stageIndex
+        let token = aiEnabled ? index : 10 + index
+        if !force && lastStage == token { return }
+        lastStage = token
+
+        let targetScene: UInt8 = (!aiEnabled || index == 0 || index == 3) ? 1 : 4
+        if ble.selectedScene != targetScene {
+            if await ble.setScene(targetScene) {
+                message = nil
+            } else {
+                message = "Không xác minh được chế độ sạc trên củ sạc."
+            }
+        }
+        let targetLow = aiEnabled && index == 2
+        if (ble.usbALowCurrent ?? false) != targetLow {
+            _ = await ble.setBool(0x0F, value: targetLow)
+        }
+        if index != 3 {
+            let minutes = max(1, min(1440, remaining()))
+            for port in 1...4 where isPortEnabled(port) {
+                _ = await ble.setPortCountdown(port, minutes: minutes)
+            }
+        }
+    }
+
+    @MainActor
+    private func endNight() async {
+        guard ble.isAuthenticated else { return }
+        for port in 1...4 where isPortEnabled(port) {
+            _ = await ble.setPort(port, enabled: false)
+        }
+        if ble.selectedScene != 1 { _ = await ble.setScene(1) }
+        if ble.usbALowCurrent == true { _ = await ble.setBool(0x0F, value: false) }
+        lastStage = 3
+    }
+
+    @MainActor
+    private func restoreNormal() async {
+        guard ble.isAuthenticated else { return }
+        if ble.selectedScene != 1 { _ = await ble.setScene(1) }
+        if ble.usbALowCurrent == true { _ = await ble.setBool(0x0F, value: false) }
     }
 }
