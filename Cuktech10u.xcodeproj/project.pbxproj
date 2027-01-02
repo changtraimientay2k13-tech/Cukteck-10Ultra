@@ -13,7 +13,6 @@
 		AA0000000000000000000014 /* CuktechCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000004 /* CuktechCrypto.swift */; };
 		AA0000000000000000000015 /* MiotCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000005 /* MiotCodec.swift */; };
 		AA0000000000000000000016 /* XiaomiCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000006 /* XiaomiCloud.swift */; };
-		AA0000000000000000000018 /* WebAppView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000000A /* WebAppView.swift */; };
 		AA0000000000000000000017 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000007 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -24,7 +23,6 @@
 		AA0000000000000000000004 /* CuktechCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CuktechCrypto.swift; sourceTree = "<group>"; };
 		AA0000000000000000000005 /* MiotCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiotCodec.swift; sourceTree = "<group>"; };
 		AA0000000000000000000006 /* XiaomiCloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XiaomiCloud.swift; sourceTree = "<group>"; };
-		AA000000000000000000000A /* WebAppView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebAppView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA0000000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0000000000000000000009 /* CUKTECH10ULTRA.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CUKTECH10ULTRA.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -76,7 +74,6 @@
 				AA0000000000000000000004 /* CuktechCrypto.swift */,
 				AA0000000000000000000005 /* MiotCodec.swift */,
 				AA0000000000000000000006 /* XiaomiCloud.swift */,
-				AA000000000000000000000A /* WebAppView.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -156,7 +153,6 @@
 				AA0000000000000000000014 /* CuktechCrypto.swift in Sources */,
 				AA0000000000000000000015 /* MiotCodec.swift in Sources */,
 				AA0000000000000000000016 /* XiaomiCloud.swift in Sources */,
-				AA0000000000000000000018 /* WebAppView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

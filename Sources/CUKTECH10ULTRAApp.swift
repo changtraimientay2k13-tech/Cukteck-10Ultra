@@ -5,7 +5,7 @@ struct CUKTECH10ULTRAApp: App {
     @StateObject private var bluetooth = BLEManager()
     var body: some Scene {
         WindowGroup {
-            WebRootView()
+            DashboardView()
                 .environmentObject(bluetooth)
                 .preferredColorScheme(.dark)
         }
